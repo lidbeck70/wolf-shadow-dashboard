@@ -21,7 +21,6 @@ from ui import settings as us  # noqa: E402
 from ui import shell, tables  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TITLE = "Reglerna (låsta) · 15 strategier"
 
 
 def _settings():
@@ -50,15 +49,17 @@ def test_settings_rules_sit_in_one_collapsed_row_with_every_card_inside(monkeypa
     at.run()
     assert not at.exception, at.exception
     assert json.dumps(repo, sort_keys=True) == before                              # öppna sidan skriver inget
-    assert len(sr.PLAYBOOKS) == len(us.rules_rows()) == 15
+    n = len(sr.PLAYBOOKS)                                                          # 15 i dag
+    assert len(us.rules_rows()) == n
+    title = f"Reglerna (låsta) · {n} strategier"
     rules = [e for e in at.expander if e.label.startswith(us.RULES_TITLE)]
     assert len(rules) == 1
     (exp,) = rules
-    assert exp.label == TITLE == f"{us.RULES_TITLE} · {len(us.rules_rows())} strategier"
+    assert exp.label == title
     assert exp.proto.expanded is False                                             # hopfälld när sidan öppnas
     inside = [m.value for m in exp.markdown if "wolf-rule-cards" in m.value]
     assert inside == [tables.cards_html(us.rules_rows(), "Strategi")]              # samma kort, i raden
-    assert [m for m in at.markdown if "wolf-rule-cards" in m.value][0].value == inside[0]   # bara där
+    assert len([m for m in at.markdown if "wolf-rule-cards" in m.value]) == 1      # bara där, en gång
     # ingen dubbel rubrik ovanför raden; noten om källan syns utanför den
     assert not [m for m in at.markdown if m.value.strip() == "#### Reglerna (låsta)"]
     note = [m for m in at.markdown if "Ur strategy_rules.py och allokeraren" in m.value]
@@ -66,31 +67,45 @@ def test_settings_rules_sit_in_one_collapsed_row_with_every_card_inside(monkeypa
     # sidans övriga delar som förr: kapitalet, benchmarktabellen, kalkylatorn och datakällorna
     assert at.number_input(key="settings_capital").value == 0.0
     labels = [e.label for e in at.expander]
-    assert labels.index(TITLE) < labels.index("Positionskalkylator") < labels.index("Datakällor")
+    assert labels.index(title) < labels.index("Positionskalkylator") < labels.index("Datakällor")
     assert [d for d in at.dataframe if "Standardbolag" in d.value.columns]
 
 
 def test_the_collapsed_row_is_a_44px_target_and_keyed():
-    assert tables.CARDS_KEY == us.RULES_KEY
-    css = _no_css_comments(tables.CARDS_CSS)
+    assert us.RULES_KEY == tables.SETTINGS_RULES_KEY == "settings_rules"
+    css = _no_css_comments(tables.SETTINGS_RULES_CSS)
     assert f".st-key-{us.RULES_KEY} summary {{ min-height: 44px; box-sizing: border-box; }}" in css
     sels = [s.strip() for chunk in re.findall(r"([^{}]+)\{[^{}]*\}", css) for s in chunk.split(",") if s.strip()]
     assert sels == [f".st-key-{us.RULES_KEY} summary"]                             # når bara den raden
-    assert tables.CARDS_CSS in shell.parts_css() and tables.CARDS_CSS in shell.shell_css()   # i skalets stilblock
-    src = open(os.path.join(ROOT, "ui", "settings.py"), encoding="utf-8").read()
-    assert "key=RULES_KEY" in src and 'RULES_KEY = "settings_rules"' in src
+    assert tables.SETTINGS_RULES_CSS in shell.parts_css() and tables.SETTINGS_RULES_CSS in shell.shell_css()
+    # nyckeln sitter på expanderanropet självt (inte i en kommentar)
+    import ast
+    tree = ast.parse(open(os.path.join(ROOT, "ui", "settings.py"), encoding="utf-8").read())
+    calls = [c for c in ast.walk(tree) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+             and c.func.attr == "expander" and any(k.arg == "key" for k in c.keywords)]
+    keys = [ast.unparse(k.value) for c in calls for k in c.keywords if k.arg == "key"]
+    assert keys == ["RULES_KEY"]
+    exp = [k for c in calls for k in c.keywords if k.arg == "expanded"]
+    assert [ast.unparse(k.value) for k in exp] == ["False"]
 
 
 # ── 2. Scorecard: nyckeltalsparet syns på telefonen ──────────────────────────
 def test_scorecard_metric_pair_stays_visible_on_the_phone():
+    """Ingen regel i panelens stilblock döljer paret: varken en som pekar på kpis_scorecard, på alla kpis_-rader
+    (skalets form) eller på st.metric i allmänhet. Pseudoelementen (skalets ::before-dekor) räknas inte."""
     from review import card as rcard
-    sheets = [rcard.CSS, shell.parts_css()]
-    if hasattr(shell, "nav_css"):
-        sheets.append(shell.nav_css())
+    from ui import css as ucss
+    sheets = [rcard.CSS, shell.parts_css(), shell.nav_css(), shell.shell_css(), ucss.CYBERPUNK_CSS]
+    hits = 0
     for css in sheets:
         flat = _no_css_comments(css)
-        for m in re.finditer(r"([^{}]*kpis_scorecard[^{}]*)\{([^{}]*)\}", flat):
-            body = m.group(2).replace(" ", "")
-            assert "display:none" not in body and "visibility:hidden" not in body, m.group(0)
+        for m in re.finditer(r"([^{}]*)\{([^{}]*)\}", flat):
+            sel, body = m.group(1), m.group(2).replace(" ", "")
+            if "::" in sel.split(",")[-1] and all("::" in x for x in sel.split(",")):
+                continue                                                            # dekor (::before/::after)
+            if "kpis_" in sel or 'data-testid="stMetric' in sel:
+                hits += 1
+                assert "display:none" not in body and "visibility:hidden" not in body, m.group(0)
+    assert hits                                                                     # reglerna för paret lästes
     src = open(os.path.join(ROOT, "scorecard.py"), encoding="utf-8").read()
     assert 'key="kpis_scorecard"' in src                                            # paret står kvar i sidan

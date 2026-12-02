@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from ui import tables as _tables
+
 STORE = "settings"                       # data/settings.json via storage (samma väg som arken)
 DEFAULTS: dict = {"capital": None}
 BENCHMARKS = (("Wolf Regime", "benchmark-väljaren på sidan (SPY/OMXS30)", "XOM"),
@@ -17,7 +19,7 @@ BENCHMARKS = (("Wolf Regime", "benchmark-väljaren på sidan (SPY/OMXS30)", "XOM
               ("Viking Nine Regime", "gamla Viking, rörs inte", "SPY"),
               ("Long Trend", "benchmark-väljaren på sidan", "ATCO-A.ST"))
 RULES_TITLE = "Reglerna (låsta)"         # den hopfällda raden: "Reglerna (låsta) · 15 strategier"
-RULES_KEY = "settings_rules"             # .st-key-settings_rules — raden är 44 px (ui/tables.CARDS_CSS)
+RULES_KEY = _tables.SETTINGS_RULES_KEY    # .st-key-settings_rules — raden är 44 px (ui/tables.SETTINGS_RULES_CSS)
 
 
 def capital_of(data) -> Optional[float]:
