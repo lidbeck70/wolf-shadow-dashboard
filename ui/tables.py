@@ -9,6 +9,7 @@ ui/tables.py — tabellerna på telefonen (LIDSKJALV §3.5.15, PR 24).
                                      nedladdningen läser är oförändrat; reglaget på visar alla i tabellens ordning
   3. cards_html(rows, title)         rad-per-sak som styr ett beslut (Inställningars låsta regler): ett kort per rad
                                      ur samma rader, varje värde ordagrant och helt; en spalt på telefonen, 2–3 på datorn
+                                     (i Inställningar i en hopfälld rad, CARDS_KEY — CARDS_CSS gör den 44 px)
 
 CSS nedan (högerkanten tonar ut på telefonen medan det finns mer att svepa, reglaget 44 px) läggs i skalets
 stilblock via ui/shell.parts_css(), så sidorna får inga nya element. Inga regler, inga nya värden: tabellerna och
@@ -94,6 +95,11 @@ def cards_html(rows, title: str) -> str:
 
 
 # ── CSS (i skalets stilblock, ui/shell.parts_css) ────────────────────────────
+CARDS_KEY = "settings_rules"       # Inställningars hopfällda rad med regelkorten (ui/settings.RULES_KEY)
+CARDS_CSS = f"""
+/* Inställningars regelkort i en hopfälld rad (ägarens beslut 2026-12-02): raden är en 44 px tryckyta */
+.st-key-{CARDS_KEY} summary {{ min-height: 44px; box-sizing: border-box; }}
+"""
 GRID = f'{BOX} [data-testid="stDataFrameResizable"]'      # tabellens ruta (canvasen ritas här i, under rullaren)
 SCROLLER = f"{BOX} .dvn-scroller"                          # glide-tabellens egen rullningsruta (ovanpå canvasen)
 TIMELINE = "--wolf-tbl"

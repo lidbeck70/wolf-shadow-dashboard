@@ -16,6 +16,8 @@ BENCHMARKS = (("Wolf Regime", "benchmark-väljaren på sidan (SPY/OMXS30)", "XOM
               ("Viking Regime", "egen väljare — gamla Viking, rörs inte", "VOLV-B.ST"),
               ("Viking Nine Regime", "gamla Viking, rörs inte", "SPY"),
               ("Long Trend", "benchmark-väljaren på sidan", "ATCO-A.ST"))
+RULES_TITLE = "Reglerna (låsta)"         # den hopfällda raden: "Reglerna (låsta) · 15 strategier"
+RULES_KEY = "settings_rules"             # .st-key-settings_rules — raden är 44 px (ui/tables.CARDS_CSS)
 
 
 def capital_of(data) -> Optional[float]:
@@ -88,10 +90,11 @@ def render_settings_page() -> None:
     note("Kapitalet blir standardvärde i Wolf Regime, Thor, Position Sizing och journalens startkapital. "
          "Sidornas egna fält finns kvar för tillfälliga räkningar. Gamla Viking läser det aldrig.")
 
-    st.markdown("#### Reglerna (låsta)")
     # Ett kort per strategi ur samma rader (§3.5.15 regel 3) — varje värde ordagrant och helt. Förut en tabell
-    # som var 2 276 px bred på telefonen, med varje värde avklippt.
-    st.markdown(tables.cards_html(rules_rows(), "Strategi"), unsafe_allow_html=True)
+    # som var 2 276 px bred på telefonen, med varje värde avklippt. Korten ligger i en hopfälld rad (ägarens beslut
+    # 2026-12-02): hela texten gjorde sidan ~6 200 px lång på telefonen — nu syns de med ett tryck.
+    with st.expander(f"{RULES_TITLE} · {len(rules_rows())} strategier", expanded=False, key=RULES_KEY):
+        st.markdown(tables.cards_html(rules_rows(), "Strategi"), unsafe_allow_html=True)
     note("Ur strategy_rules.py och allokeraren — den enda sanningen. Ändras bara där, med ditt beslut.")
 
     st.markdown("#### Benchmark och standardbolag")
