@@ -98,7 +98,8 @@ def new_row(metal: str, desc: str, count: int, weight: float, unit: str, purity:
             "date": str(pd.Timestamp(date).date())}
 
 
-def render_metals_section() -> None:
+def render_metals_section(title: bool = True) -> None:
+    """Metallsektionen. title=False när anroparen redan ritat rubriken (Positioner: section("Fysiska metaller"))."""
     import streamlit as st
 
     import storage
@@ -106,7 +107,8 @@ def render_metals_section() -> None:
     from thor import cards
     from ui.components import note
     from ui.tokens import CYAN, DIM, GOLD, GREEN, RED
-    st.markdown("#### 🥇 Fysiska metaller")
+    if title:
+        st.markdown("#### 🥇 Fysiska metaller")
     data = storage.session_load(STORE, dict(DEFAULTS))
     if not isinstance(data, dict) or not isinstance(data.get("rows"), list):
         data = dict(DEFAULTS)

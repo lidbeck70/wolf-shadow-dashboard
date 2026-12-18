@@ -11,9 +11,15 @@ import numpy as np
 import yfinance as yf
 import plotly.graph_objects as go
 import logging
+from html import escape
 from typing import Dict, List
 
+from ui.tokens import MUTED
+
 logger = logging.getLogger(__name__)
+
+# Rubriken är Positioners sektionsetikett "Risk" (holdings.py) — här bara underraden, ordagrann
+SUBTITLE = "Totalexponering, sektor\u00adkoncentration & worst-case"
 
 # Nordic Gold theme
 BG = "#0c0c12"
@@ -128,14 +134,9 @@ def _render_kpi_card(label: str, value: str, sub: str = "", color: str = CYAN):
 def render_risk_dashboard(holdings_data: dict):
     """Render the Risk Dashboard section within Holdings tab."""
     try:
-        # Section header
-        st.markdown(
-            f"<div style='border-bottom:2px solid {CYAN};padding-bottom:6px;margin-bottom:16px;'>"
-            f"<h3 style='color:{CYAN};margin:0;letter-spacing:0.08em;'>RISK DASHBOARD</h3>"
-            f"<span style='color:{DIM};font-size:0.7rem;'>Totalexponering, sektor\u00adkoncentration & worst-case</span>"
-            f"</div>",
-            unsafe_allow_html=True,
-        )
+        # Underraden direkt under sektionsetiketten — ingen egen h3, så rubriken syns en gång
+        st.markdown(f"<div class='wolf-note' style='color:{MUTED};font-size:13px;line-height:1.45;"
+                    f"margin:2px 0 6px;'>{escape(SUBTITLE, quote=False)}</div>", unsafe_allow_html=True)
 
         positions = _build_positions(holdings_data)
         if not positions:

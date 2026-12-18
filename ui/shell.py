@@ -23,6 +23,8 @@ parts_css() är byggstenarna (PR 15, §3.5.7–§3.5.19) — det ui/components i
     med mörk text och samma form; undantagen: osparat är bärnsten, "Ja, ta bort" är röd
   · huvudraden (head_<sida>), tryckkortets osynliga knapp (tapc_<nyckel>), länkraderna (links_<nyckel>),
     st.metric som rutor (kpis_<sida>), ljusrutnätets kolumner, nyckeltalsremsan och skelettets skimmer
+  · tryckytorna panelen över (TOUCH_CSS): knappar med help=, popover, kryssrutor och reglage, radioval utanför
+    rälsarna, expandrar, fälten och deras ikonknappar minst 44 px; Plotlys verktygsrad dold på pekskärm
   · tabellerna (tbl_<nyckel>, ui/tables.CSS, PR 24): tonad högerkant på telefonen, reglaget 44 px;
     Inställningars hopfällda regelrad (ui/tables.SETTINGS_RULES_CSS) 44 px
 nav_js() är nav-skriptet: centrerar valt chip, till toppen vid ny sida och vid tryck på aktiv flik / "▲ Till
@@ -374,6 +376,58 @@ def _sel(sels, suffix: str = "") -> str:
     return ",\n".join(f"{s}{suffix}" for s in sels)
 
 
+# ── Tryckytorna panelen över (§2.4, §8.7) och Plotlys verktygsrad på pekskärm (§3.5.15 regel 5) ──────────────
+# Samma 44 px som Positioner (holdings.page_css) och ARKEN-korten (review/card) redan har på sina sidor — här för alla
+# sidor, även de gamla Viking-sidorna (deras filer rörs inte). Sidornas egna regler ligger senare i dokumentet och
+# vinner vid lika specificitet; rälsarnas chip har högre specificitet och samma värden. Bara höjd och bredd: inga
+# etiketter, nycklar, färger eller former ändras.
+HELP_BTN = ('.stButton [data-testid="stTooltipHoverTarget"] > button',   # help=: datorns omslag
+            '.stButton > div > button')                                   # help=: pekskärmens omslag
+POPOVER_BTN = '[data-testid="stPopoverButton"]'
+LABEL_HELP = (':is([data-testid="stWidgetLabel"], [data-testid="stMetricLabel"]) '
+              '[data-testid="stTooltipHoverTarget"] button')              # ⓘ i en etikett: 16 px
+CHECK = '[data-testid="stCheckbox"] label'               # kryssrutan OCH reglaget (st.toggle: samma DOM, role=switch)
+SUMMARY = '[data-testid="stExpander"] summary'
+FIELDS = ('[data-testid="stNumberInputContainer"]', '[data-testid="stTextInputRootElement"]',
+          '.stDateInput [data-baseweb="input"]', '.react-aria-ComboBox > [role="group"]',
+          '.stMultiSelect [data-baseweb="select"] > div')
+ICON_BTNS = ('[data-testid="stNumberInputStepDown"]', '[data-testid="stNumberInputStepUp"]',
+             '.react-aria-ComboBox [role="group"] > button', '[data-testid="stFileUploader"] button')
+MODEBAR = '[data-testid="stPlotlyChart"] .modebar-container'
+TOUCH_CSS = f"""
+/* ── LIDSKJALV · tryckytorna panelen över (§2.4, §8.7) ─────────── */
+/* Knappar med help= ligger ett omslag djupare än .stButton > button (44 px sedan PR 15), popover-knappen likaså:
+   samma 44 px, utseendet står kvar */
+{_sel(HELP_BTN)},
+{POPOVER_BTN} {{ min-height: 44px; }}
+/* ⓘ i en fält- eller nyckeltalsetikett: 44 × 44 utan att etikettraden växer (negativ marginal, som Positioner) */
+{LABEL_HELP} {{ min-width: 44px; min-height: 44px; margin: -14px; display: inline-flex;
+    align-items: center; justify-content: center; }}
+/* Kryssrutor och reglage: raden 44 px med rutan i mitten. I en kolumnrad (från 641 px; på telefonen staplas
+   kolumnerna) står rutan kvar överst, i linje med grannfältets etikett som förut — ytan växer nedåt */
+{CHECK} {{ min-height: 44px; align-items: center; box-sizing: border-box; }}
+@media (min-width: 641px) {{
+    [data-testid="stColumn"] {CHECK} {{ align-items: flex-start; }}
+}}
+/* Radioval utanför rälsarna (rälsarnas chip har egna regler med samma värden) och expanderns rad. Valet är ett
+   block i Streamlit — flex, så att ringen och texten står mitt i raden */
+{OPTION},
+{SUMMARY} {{ min-height: 44px; box-sizing: border-box; }}
+{OPTION} {{ display: flex; align-items: center; }}
+/* Fälten — tal, text, datum, rullgardin, flerval — alla 44 px, så att fält i samma kolumnrad står i linje. Talfältets
+   inre ruta har en egen ram: den fyller höjden, som förut */
+{_sel(FIELDS)} {{ min-height: 44px; }}
+[data-testid="stNumberInputContainer"] > input {{ align-self: stretch; height: auto; }}
+/* Ikonknapparna: talfältets − och +, rullgardinens pil och filväljarens knappar 44 × 44 */
+{_sel(ICON_BTNS)} {{ min-width: 44px; min-height: 44px; }}
+/* Plotlys verktygsrad (§3.5.15 regel 5): på pekskärm täckte den diagrammens rubriker (sektorerna och korrelationen
+   på Positioner, 390 px) — dold där. Datorn (hovring) behåller den. Streamlits egen verktygsrad är en annan. */
+@media (hover: none) {{
+    {MODEBAR} {{ display: none !important; }}
+}}
+"""
+
+
 def parts_css() -> str:
     """Byggstenarnas regler (§3.5.7–§3.5.19) som EN sträng: knapparna, huvudraden, tryckkortet, länkraderna,
     st.metric-rutorna, ljusrutnätet, nyckeltalsremsan och skelettet. Utseendet i övrigt bor i stilattributen
@@ -517,7 +571,7 @@ button[kind="primary"]:not(:disabled), button[kind="primaryFormSubmit"]:not(:dis
     .wolf-skel {{ animation: none; }}
     {_sel(BTN_ALL, ":active")}, {TAPC}:active [data-testid="stMarkdownContainer"] > div {{ transform: none; }}
 }}
-{tables.CSS}{tables.SETTINGS_RULES_CSS}"""
+{TOUCH_CSS}{tables.CSS}{tables.SETTINGS_RULES_CSS}"""
 
 
 # ── Inloggningen och låset (PR 17, §4.1, §4.9) ───────────────────────────────
