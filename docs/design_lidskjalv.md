@@ -933,7 +933,7 @@ violetTextColor = "#c35cff"
   - Positioner: the pill only when unlocked (it sits in the page); the closing footer "✓ Morgonrundan klar · Till I DAG ↑" also shows under the lock card — navigation only, no holdings — so a locked Positioner can still end the round (otherwise the pill and footer stayed on Läget, Thor and Scorecard all day).
   - The Marknadsrisk row: the toggle's label fills the 56 px card, so the whole card is the tap target (§2.4). The breadth card's label is "Marknadsbredd" (§4.4); "Andel över MA200" leads its caption.
   - `ui/routine.CSS`: the footer's markdown gets `margin-bottom:0` — without it the button covered the dots on every page except I DAG.
-  - Open: `links.go("thor")` keeps an open `thor_ticker`, so the round can land in Thor's analysis (no pill there). The Marknadsrisk page inside `st.status` still has labels under 12 px (`market_risk_ui.py`).
+  - Open: `links.go("thor")` keeps an open `thor_ticker`, so the round can land in Thor's analysis (no pill there). ~~The Marknadsrisk page inside `st.status` still has labels under 12 px (`market_risk_ui.py`).~~ **Done 2026-12-18** (see "List rest 2026-12-18" below).
 
 **Notes for PR 20 (Thor: listan och analysen beslut först)**
 - As built (PR 20):
@@ -1066,9 +1066,9 @@ violetTextColor = "#c35cff"
     - §8.15: "⚠ >10% position: EQX (69.6%), …" renders with the ">" in the alert and in the strip.
   - **Open:**
     - Strip rows are 60–81 px, because the 16 px title "TICKER · Strategy · reason" wraps and the source chip follows it. The strip with 3 rows and "+n till" is 279 px, so the KPIs at 390 fall below the fold.
-    - The Plotly mode bar covers the titles of the sector and correlation charts at 390. This was there before; `displayModeBar: False` is §3.5.15(5).
-    - Risk and Rapporter keep their own h3 ("RISK DASHBOARD", "EARNINGS CALENDAR", gold 0.7 rem subtitle, now 12 px) under the new labels. `risk_dashboard.py` and `earnings_calendar.py` are outside this PR.
-    - Metaller likewise keeps its own "#### 🥇 Fysiska metaller" under the new FYSISKA METALLER label, so the title shows twice; `portfolio/metals.py` is outside this PR. Handle Risk, Rapporter and Metaller together in a later PR.
+    - ~~The Plotly mode bar covers the titles of the sector and correlation charts at 390.~~ **Done 2026-12-18:** hidden on touch screens panel-wide (see "List rest 2026-12-18" below).
+    - ~~Risk and Rapporter keep their own h3 ("RISK DASHBOARD", "EARNINGS CALENDAR", gold 0.7 rem subtitle, now 12 px) under the new labels.~~ **Done 2026-12-18.**
+    - ~~Metaller likewise keeps its own "#### 🥇 Fysiska metaller" under the new FYSISKA METALLER label, so the title shows twice.~~ **Done 2026-12-18.**
     - Later PR: the merged `review/card.slot()` and the brand-bar slot (`render_header()` → `theme.fill_bar`) are also `st.empty()`, so they blank the same way on a slow rerun. Switching them to `st.container()` is a one-token change each, but it is outside this PR.
 
 **Notes for PR 23 (Regler & Guider: hårda regler först och en lugn sida på telefonen)**
@@ -1235,7 +1235,7 @@ violetTextColor = "#c35cff"
       - **Decided 2026-12-02: the first option** (built; see "Owner decisions 2026-12-02" below).
     - Streamlit draws pinned columns in its index style (lighter text, header background), so "HEXA-B.ST" and "Wolf Regime" read dimmer than the cells beside them. This is drawn on the canvas, where CSS cannot reach.
     - The toolbar's own buttons are 22 px (Streamlit's), on every dataframe as before.
-    - Help-wrapped buttons and popover buttons are 40 px everywhere outside Positioner (PR 22 fixed help buttons only in its own scope). Toggles and checkboxes outside `tbl_` boxes and Positioner are about 21 px. One shell rule for each would close this panel-wide.
+    - ~~Help-wrapped buttons and popover buttons are 40 px everywhere outside Positioner (PR 22 fixed help buttons only in its own scope). Toggles and checkboxes outside `tbl_` boxes and Positioner are about 21 px. One shell rule for each would close this panel-wide.~~ **Done 2026-12-18** (`ui/shell.TOUCH_CSS`).
     - The scroll-linked edge needs scroll-driven animations (Chromium 115+, Safari 26 / iOS 26). Older iOS gets the static fade, which dims the last column's last 28 px at the end of the scroll. Check this on a real iPhone.
     - Mot målet's 10 columns could get a subset (Strategi, Papper stängda, Papper årstakt %, Journal stängda, Slutsats) if the owner counts it as a decision page.
 - **Owner decisions 2026-12-02 (after PR 24): Inställningar collapsed, Scorecard metric pair kept**
@@ -1248,13 +1248,52 @@ violetTextColor = "#c35cff"
   - **Owner-gated (Backlog below):** decision 15 (Positioner inner tabs and Swedish metrics), decision 17 (a bottom dock, only after a real-iPhone test), and Beslutsremsor on the other pages.
   - **§3.5.15, not finished:**
     - Rule 4: the `.wolf-scroll` wrapper for raw HTML tables (Fiat, Guld, Poängmodell) was not built. PR 23 handled the rules page's tables with scoped CSS instead.
-    - Rule 5: Positioner's Plotly charts still show the mode bar (PR 22 Open). `st.line_chart` still draws in `berserk/screen_ui.py`, `valhall/paper_ui.py` and one path in `wolf_regime_ui.py`.
+    - Rule 5: ~~Positioner's Plotly charts still show the mode bar (PR 22 Open).~~ The mode bar is hidden on touch screens panel-wide since 2026-12-18; desktop keeps it on hover. `st.line_chart` still draws in `berserk/screen_ui.py`, `valhall/paper_ui.py` and one path in `wolf_regime_ui.py`.
     - Flikguide is still a wide table on the phone, where a card per row would read better (PR 23 Open). `cards_html` can now do that with no new code.
   - **Carried open items:**
-    - PR 22: strip rows of 60–81 px; Risk, Rapporter and Metaller show their titles twice; the `st.empty()` slots in `review/card.slot()` and the brand bar should become `st.container()`.
+    - PR 22: strip rows of 60–81 px; ~~Risk, Rapporter and Metaller show their titles twice~~ (done 2026-12-18); the `st.empty()` slots in `review/card.slot()` and the brand bar should become `st.container()`.
     - PR 23: the rules page's own colours inside its cards are not mapped to §3.2.
-    - PR 24: the panel-wide 44 px rule for help, popover and toggle targets.
+    - ~~PR 24: the panel-wide 44 px rule for help, popover and toggle targets.~~ Done 2026-12-18.
   - **Hardware check still owed:** the §8 list on a real iPhone in Safari. That covers sticky tabs, `:has()`, styles inside a `display:none` container, the fixed snackbar and the scroll-linked table edge.
+
+- **List rest 2026-12-18: titles once, 44 px panel-wide, Plotly's mode bar on touch, Marknadsrisk at the 12 px floor**
+  - **Titles once (Positioner):**
+    - Risk (`risk_dashboard.py`) and Rapporter (`earnings_calendar.py`) no longer draw their own h3 ("RISK DASHBOARD", "EARNINGS CALENDAR"). The section label is the only title.
+    - The subtitle stays verbatim (module constant `SUBTITLE`), 13 px MUTED, right under the label.
+    - `portfolio.metals.render_metals_section(title=True)` keeps its `#### 🥇 Fysiska metaller` by default (tests call it directly). Positioner calls it with `title=False`, because `section("Fysiska metaller")` is already drawn above.
+    - Measured at 390: stMain 6,111 → 5,906 px (320: 6,545 → 6,306; 1440: 4,800 → 4,594). No sideways scroll.
+  - **44 px panel-wide (`ui/shell.TOUCH_CSS`, inside `parts_css()` before `tables.CSS`):** these are now at least 44 px on every page, the old Viking pages included (their files are not edited):
+    - help-wrapped buttons (both wrappers) and popover buttons;
+    - the ⓘ in a field or metric label (44 × 44, negative margin, as on Positioner);
+    - checkbox and toggle rows;
+    - radio options outside the rails;
+    - expander summaries;
+    - number, text, date, combobox and multiselect fields.
+
+    The text and number fields' inner bordered input stretches to the field, so there is no double border. The steppers, the combobox arrow and the file-uploader buttons are 44 px tall everywhere, but 44 px wide only at ≤ 640 px and ≥ 1024 px. At 641–1023 px (iPad portrait, columns side by side) narrow fields otherwise lost their value behind the buttons. Page rules that come later still win.
+
+    Measured with Chromium, small targets at 390 before → after:
+
+    | Page | Small targets |
+    |---|---|
+    | Journal | 42 → 0 |
+    | Allokering | 30 → 0 |
+    | Inställningar with Position Sizing open | 28 → 0 |
+    | Veckorutin | 17 → 0 |
+    | Övervakning | 15 → 0 |
+    | Viking Nine Regime | 14 → 0 |
+    | Positioner | 2 → 0 |
+
+    Pages that were already clean are unchanged, and there is no sideways scroll at 390, 320 or 1440. At 641–1023 px the clipped-field counts equal `origin/main`.
+  - **Plotly's mode bar:** `@media (hover: none) { [data-testid="stPlotlyChart"] .modebar-container { display:none } }`. On touch it covered the chart titles (Positioner's sector and correlation charts at 390). Desktop keeps it on hover.
+  - **Marknadsrisk (`market_risk_ui._signals`):**
+    - The state word, the explanation line and the Index/Bredd line go from 0.7 / 0.72 rem to 12 px. There are 0 text nodes under 12 px in the st.status at 390, 320 and 1440, against 20 before.
+    - The "Varje nedgång" table now scrolls in its own box (`overflow-x:auto`). At 320 it had let the page pan 38 px sideways.
+  - **Open:**
+    - A wrapped checkbox label centres its box between the lines (the Positioner/ARKEN precedent).
+    - A checkbox's ⓘ hit area takes the last ~8 px of the label text.
+    - Both are optional polish.
+  - **Tests (new):** `tests/test_design_titles_once.py`, `tests/test_design_touch_targets.py`, `tests/test_design_market_risk_floor.py`.
 
 **Backlog, owner-gated, not in the 12 PRs:**
 - decision 15 (inner tabs; Swedish metrics, editing `test_fix_panelen_korrekthet.py:121-123,132`);

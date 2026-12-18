@@ -177,6 +177,8 @@ def _calibration(r: mr.MarketRisk) -> None:
                 f"<tr><td style='text-align:left;'>{e['peak']}</td><td>{e['cross']}</td><td>{e['trough']}</td>"
                 f"<td>{e['depth']:g} %</td><td style='color:{GREEN if e['warned'] else RED};'>"
                 f"{'HÖG' if e['high'] else 'FÖRHÖJD' if e['warned'] else 'missad'}</td></tr>" for e in cal.episodes)
-            st.markdown(f"<table style='font-size:0.78rem;color:{TEXT};text-align:right;'><tr style='color:{DIM};'>"
+            # egen rullruta: vid 320 px är tabellen bredare än sidan och sidan ska inte gå att dra i sidled
+            st.markdown(f"<div style='overflow-x:auto;'><table style='font-size:0.78rem;color:{TEXT};"
+                        f"text-align:right;'><tr style='color:{DIM};'>"
                         f"<th style='text-align:left;'>Topp</th><th>−10 % nåddes</th><th>Botten</th><th>Djup</th>"
-                        f"<th>Varning före</th></tr>{body}</table>", unsafe_allow_html=True)
+                        f"<th>Varning före</th></tr>{body}</table></div>", unsafe_allow_html=True)

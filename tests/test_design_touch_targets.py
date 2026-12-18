@@ -4,6 +4,8 @@ LIDSKJALV — tryckytorna panelen över och Plotlys verktygsrad på pekskärm (�
   · ui/shell.TOUCH_CSS ligger i skalets stilblock (parts_css) före tabellernas regler: knappar med help= (båda
     omslagen), popover-knappen, ⓘ i etiketter, kryssrutor OCH reglage, radioval, expanderns rad, fälten och deras
     ikonknappar är minst 44 px på alla sidor — även de gamla Viking-sidorna, vars filer inte rörs
+  · tal- och textfältets inre ruta fyller den högre rutan (ingen dubbelram); ikonknapparna är 44 px breda bara på
+    telefonen och från 1024 px — vid 641–1023 px står smala fält sida vid sida och behöver sin bredd till värdet
   · i en kolumnrad på datorn står kryssrutan kvar överst (i linje med grannfältets etikett); på telefonen i mitten
   · Plotlys verktygsrad döljs bara på pekskärm (hover: none) — datorn behåller den; Streamlits verktygsrad står kvar
   · inget annat döljs, bara storlekar ändras (inga färger, ramar eller typsnitt), inga sidnycklar eller etiketter
@@ -130,11 +132,25 @@ def test_fields_and_their_icon_buttons_are_44px():
     for sel in shell.FIELDS:
         assert TOP[sel] == {"min-height": "44px"}, sel
     for sel in shell.ICON_BTNS:
-        assert TOP[sel] == {"min-width": "44px", "min-height": "44px"}, sel
+        assert TOP[sel] == {"min-height": "44px"}, sel                  # höjden överallt
     assert {'[data-testid="stNumberInputStepDown"]', '[data-testid="stNumberInputStepUp"]',
             '[data-testid="stFileUploader"] button'} <= set(shell.ICON_BTNS)
-    # talfältets inre ruta (egen ram) fyller den högre rutan, som förut
-    assert TOP['[data-testid="stNumberInputContainer"] > input'] == {"align-self": "stretch", "height": "auto"}
+    # tal- och textfältets inre ruta (egen ram i CYBERPUNK_CSS) fyller den högre rutan — annars två ramar
+    for sel in ('[data-testid="stNumberInputContainer"] > input', '[data-testid="stTextInputRootElement"] > input'):
+        assert TOP[sel] == {"align-self": "stretch", "height": "auto"}, sel
+    assert '[data-testid="stTextInputRootElement"]' in shell.FIELDS
+
+
+def test_icon_buttons_are_44px_wide_only_where_the_fields_are_wide_enough():
+    """Vid 641–1023 px står kolumnerna sida vid sida: 44 px breda stegknappar och rullgardinspilar tryckte undan
+    smala fälts värde. Bredden gäller på telefonen (kolumnerna staplas) och från 1024 px."""
+    wide = "(max-width: 640px), (min-width: 1024px)"
+    for sel in shell.ICON_BTNS:
+        assert MEDIAS[wide][sel] == {"min-width": "44px"}, sel
+        assert "min-width" not in TOP[sel], sel
+        assert all(sel not in rules for q, rules in MEDIAS.items() if q != wide), sel
+    assert re.search(r"@media \(max-width: 640px\), \(min-width: 1024px\) \{\s*" +
+                     re.escape(shell._sel(shell.ICON_BTNS)) + r" \{ min-width: 44px; \}\s*\}", CSS)
 
 
 # ── Plotlys verktygsrad ──────────────────────────────────────────────────────

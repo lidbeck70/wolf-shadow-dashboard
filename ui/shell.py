@@ -24,7 +24,8 @@ parts_css() är byggstenarna (PR 15, §3.5.7–§3.5.19) — det ui/components i
   · huvudraden (head_<sida>), tryckkortets osynliga knapp (tapc_<nyckel>), länkraderna (links_<nyckel>),
     st.metric som rutor (kpis_<sida>), ljusrutnätets kolumner, nyckeltalsremsan och skelettets skimmer
   · tryckytorna panelen över (TOUCH_CSS): knappar med help=, popover, kryssrutor och reglage, radioval utanför
-    rälsarna, expandrar, fälten och deras ikonknappar minst 44 px; Plotlys verktygsrad dold på pekskärm
+    rälsarna, expandrar, fälten och deras ikonknappar minst 44 px (ikonknapparnas bredd inte vid 641–1023 px, där
+    smala fält annars tappar sitt värde); Plotlys verktygsrad dold på pekskärm
   · tabellerna (tbl_<nyckel>, ui/tables.CSS, PR 24): tonad högerkant på telefonen, reglaget 44 px;
     Inställningars hopfällda regelrad (ui/tables.SETTINGS_RULES_CSS) 44 px
 nav_js() är nav-skriptet: centrerar valt chip, till toppen vid ny sida och vid tryck på aktiv flik / "▲ Till
@@ -414,12 +415,18 @@ TOUCH_CSS = f"""
 {OPTION},
 {SUMMARY} {{ min-height: 44px; box-sizing: border-box; }}
 {OPTION} {{ display: flex; align-items: center; }}
-/* Fälten — tal, text, datum, rullgardin, flerval — alla 44 px, så att fält i samma kolumnrad står i linje. Talfältets
-   inre ruta har en egen ram: den fyller höjden, som förut */
+/* Fälten — tal, text, datum, rullgardin, flerval — alla 44 px, så att fält i samma kolumnrad står i linje. Tal- och
+   textfältets inre ruta har en egen ram (CYBERPUNK_CSS): den fyller höjden, annars syns två ramar */
 {_sel(FIELDS)} {{ min-height: 44px; }}
-[data-testid="stNumberInputContainer"] > input {{ align-self: stretch; height: auto; }}
-/* Ikonknapparna: talfältets − och +, rullgardinens pil och filväljarens knappar 44 × 44 */
-{_sel(ICON_BTNS)} {{ min-width: 44px; min-height: 44px; }}
+[data-testid="stNumberInputContainer"] > input,
+[data-testid="stTextInputRootElement"] > input {{ align-self: stretch; height: auto; }}
+/* Ikonknapparna: talfältets − och +, rullgardinens pil och filväljarens knappar 44 px höga överallt. 44 px breda bara
+   där fälten är breda nog: på telefonen (kolumnerna staplas) och från 1024 px. Vid 641–1023 px står kolumnerna sida
+   vid sida och smala fält tappade sitt värde bakom knapparna — där behåller de Streamlits bredd */
+{_sel(ICON_BTNS)} {{ min-height: 44px; }}
+@media (max-width: 640px), (min-width: 1024px) {{
+    {_sel(ICON_BTNS)} {{ min-width: 44px; }}
+}}
 /* Plotlys verktygsrad (§3.5.15 regel 5): på pekskärm täckte den diagrammens rubriker (sektorerna och korrelationen
    på Positioner, 390 px) — dold där. Datorn (hovring) behåller den. Streamlits egen verktygsrad är en annan. */
 @media (hover: none) {{

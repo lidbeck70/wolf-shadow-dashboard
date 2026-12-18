@@ -17,6 +17,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = open(os.path.join(ROOT, "market_risk_ui.py"), encoding="utf-8").read()
 FLOOR_PX, ROOT_PX = 12.0, 16.0
 _SIZE = re.compile(r"font-size:\s*([0-9]*\.?[0-9]+)(rem|px)", re.I)
+# varje font-size i källan: värdet ska stå i rem eller px (em, pt, smaller, x-small … slinker annars förbi)
+_ANY_SIZE = re.compile(r"font-size:\s*([^;'\"}]+)", re.I)
 _STYLE = re.compile(r"""style=(['"])(.*?)\1""", re.S)
 
 
@@ -32,8 +34,9 @@ def _sizes(text: str) -> list:
     return out
 
 
-def _results():
+def _results(drop=()):
     _idx, d = _data(crash=True)
+    d = {k: v for k, v in d.items() if k not in drop}
     omx = dict(d, **{"^OMX": d["SPY"]})
     spy = mr.evaluate("SPY", getter=lambda t, p: d.get(t), fred_getter=lambda s: d.get(s))
     om = mr.evaluate("OMXS30", getter=lambda t, p: omx.get(t), fred_getter=lambda s: omx.get(s))
@@ -56,6 +59,7 @@ def _run(monkeypatch, res):
     from streamlit.testing.v1 import AppTest
 
     import storage
+    monkeypatch.setattr(mr, "_bd_default", lambda: None)            # inget Börsdata-anrop, även med nyckel
     monkeypatch.setattr(mr, "evaluate", lambda market, **kw: res[market])
     monkeypatch.setenv("MR_TEST_ROOT", ROOT)
     monkeypatch.setattr(storage, "save_json", _refuse)
@@ -71,6 +75,8 @@ def _markdown(at) -> str:
 
 
 def test_source_has_no_inline_size_under_12px():
+    odd = [v.strip() for v in _ANY_SIZE.findall(SRC) if not _SIZE.match(f"font-size:{v.strip()}")]
+    assert not odd, f"font-size i market_risk_ui.py som inte står i rem eller px: {odd}"
     found = [(_px(v, u), f"{v}{u}") for v, u in _SIZE.findall(SRC)]
     assert found, "källan ska läsas — inga storlekar hittades"
     under = sorted({raw for px, raw in found if px < FLOOR_PX})
@@ -119,3 +125,22 @@ def test_missing_data_keeps_the_floor(monkeypatch):
     html = _markdown(at)
     assert "DATA UNAVAILABLE" in html
     assert not [raw for px, raw in _sizes(html) if px < FLOOR_PX]
+
+
+def test_a_signal_without_data_shows_data_unavailable_at_the_floor(monkeypatch):
+    """En signal utan serie (VIX3M saknas) ritar sitt DATA UNAVAILABLE-läge i DIM och 12 px — inte under."""
+    monkeypatch.setattr(mr, "_bd_default", lambda: None)
+    res = _results(drop=("^VIX3M",))
+    assert any(not s["available"] for s in res["SPY"].signals)
+    at = _run(monkeypatch, res)
+    html = _markdown(at)
+    from ui.tokens import DIM
+    assert f"<span style='color:{DIM};font-size:12px;'>DATA UNAVAILABLE</span>" in html
+    assert not [raw for px, raw in _sizes(html) if px < FLOOR_PX]
+
+
+def test_the_episode_table_scrolls_in_its_own_box():
+    """'Varje nedgång' är bredare än 320 px — tabellen rullar i en egen ruta, sidan går inte att dra i sidled."""
+    i = SRC.index("Varje nedgång")
+    block = SRC[i:SRC.index("unsafe_allow_html=True)", i)]
+    assert "<div style='overflow-x:auto;'><table" in block and "</table></div>" in block
