@@ -16,10 +16,22 @@ MAX_TICKERS = 8
 # nedveckor när den finns (det är den relevanta), annars hela betat.
 STOCK_SHOCK_PCT = -30.0
 
-# Råvaror med prisserie på Yahoo (samma som Snabbkollens Commodity Leverage)
-COMMODITY_LABELS = {"guld": "Guld", "silver": "Silver", "koppar": "Koppar", "olja": "Olja",
-                    "naturgas": "Naturgas", "platina": "Platina", "palladium": "Palladium",
-                    "vete": "Vete", "kaffe": "Kaffe", "kakao": "Kakao"}
+# Råvaror med prisserie på Yahoo (samma som Snabbkollens Commodity Leverage) — metaller, energi, jordbruk och skog
+COMMODITY_LABELS = {"guld": "Guld", "silver": "Silver", "platina": "Platina", "palladium": "Palladium",
+                    "koppar": "Koppar", "aluminium": "Aluminium", "stal": "Stål", "jarnmalm": "Järnmalm",
+                    "olja": "Olja", "naturgas": "Naturgas",
+                    "vete": "Vete", "majs": "Majs", "soja": "Soja", "socker": "Socker", "kaffe": "Kaffe",
+                    "kakao": "Kakao", "skog": "Skog (trävaror)"}
+# Listan Råvara i fliken: samma plus uran (Sprott-serien U-UN.TO), efter naturgasen. Uran står utanför
+# COMMODITY_LABELS eftersom Thors Råvara-flik läser den som "hävstångsmotorn täcker" och där visas uran utan hävstång.
+_ENERGY_END = list(COMMODITY_LABELS).index("naturgas") + 1
+PICKER_LABELS = dict([*list(COMMODITY_LABELS.items())[:_ENERGY_END], ("uran", "Uran"),
+                      *list(COMMODITY_LABELS.items())[_ENERGY_END:]])
 AUTO = "Auto (bolagets tema)"
+# Var råvaran kom ifrån när den inte slogs upp direkt (asymmetry.quick_data: commodity_source) — visas efter namnet
+SOURCE_NOTE = {"bransch": "ur Yahoos bransch", "namn": "ur namnet", "Börsdatas bransch": "ur Börsdatas bransch"}
+# Ett svar där Yahoo inte svarade och råvaran blev okänd sparas bara så här länge (sekunder) — sedan försöker
+# fliken igen (samma väntan som ember.regime.THEME_RETRY_S)
+FAILED_TTL_S = 300
 # Fritt pris för ett valt bolag: steg i % mot dagens råvarupris
 CUSTOM_PCT_RANGE = (-50, 150)

@@ -33,11 +33,17 @@ def _section(title: str, sub: str = "") -> None:
                                                   if sub else "") + "</div>", unsafe_allow_html=True)
 
 
+def _ttl(res) -> int:
+    """En timme — men ett svar där Yahoo inte svarade och råvaran blev okänd bara cc.FAILED_TTL_S."""
+    failed = not getattr(res, "commodity", "") and bool((getattr(res, "data", None) or {}).get("yahoo_error"))
+    return cc.FAILED_TTL_S if failed else _TTL_S
+
+
 def _get(ticker: str, commodity: Optional[str], force: bool) -> ce.CompanyLeverage:
     cache = st.session_state.setdefault(_CACHE, {})
     key = f"{ticker}|{commodity or ''}"
     hit = cache.get(key)
-    if force or not hit or time.time() - hit["t"] > _TTL_S:
+    if force or not hit or time.time() - hit["t"] > _ttl(hit["res"]):
         cache[key] = {"t": time.time(), "res": ce.analyze(ticker, commodity)}
     return cache[key]["res"]
 
@@ -45,30 +51,42 @@ def _get(ticker: str, commodity: Optional[str], force: bool) -> ce.CompanyLevera
 def render_commodity_leverage_page() -> None:
     page_header("🚀 Råvaruhävstång", "Hur mycket rör sig bolagets resultat och aktie när råvaran rör sig? "
                                     "Resultathävstång, kurshävstång och vad som krävs för 5×.")
-    labels = [cc.AUTO] + [cc.COMMODITY_LABELS[k] for k in cc.COMMODITY_LABELS]
+    labels = [cc.AUTO] + list(cc.PICKER_LABELS.values())
     with st.form("cl_form"):
         raw = st.text_input(f"Bolag (upp till {cc.MAX_TICKERS}, kommaseparerade)", key="cl_tickers",
                             placeholder="t.ex. FCX, SCCO, TECK, LUN.TO, BOL.ST")
         c1, c2 = st.columns([2, 1])
         pick = c1.selectbox("Råvara", labels, key="cl_commodity",
-                            help="Auto = bolagets tema (temakartan, arket, Holdings, Yahoos bransch). "
-                                 "Välj för att låsa — t.ex. silver för ett silverbolag som Yahoo kallar guld.")
+                            help="Auto = bolagets tema (temakartan, arket, Holdings, Yahoos bransch) — svarar inte "
+                                 "Yahoo läses råvaran ur branschen, bolagets namn ('First Majestic Silver' → silver) "
+                                 "eller Börsdatas bransch. Välj för att låsa — t.ex. silver för ett silverbolag som "
+                                 "Yahoo kallar guld, eller närmaste råvara när bolagets egen saknar prisserie.")
         run = c2.form_submit_button("🚀 Mät")
     tickers = ce.parse_tickers(raw)
     if not tickers:
         note("Skriv ett eller flera bolag. Resultathävstången kräver årsrapporter (Börsdata) — kurshävstången "
              "bara kurser, så den fungerar även för juniorer utan resultat.")
         return
-    commodity = next((k for k, v in cc.COMMODITY_LABELS.items() if v == pick), None)
+    commodity = next((k for k, v in cc.PICKER_LABELS.items() if v == pick), None)
     with st.spinner("Mäter hävstången …"):
         rows = sorted((_get(t, commodity, run) for t in tickers), key=ce.rank_key)
     _comparison(rows)
     names = [f"{r.ticker} · {r.name}" for r in rows]
     choice = st.selectbox("Detalj för", names, key="cl_detail") if len(rows) > 1 else names[0]
-    _detail(rows[names.index(choice)])
+    _detail(rows[names.index(choice)], proxy_note=False)       # förklaringen står redan under jämförelsen
 
 
 # ── Jämförelsen ──────────────────────────────────────────────────────────────
+def _commodity_cell(r: ce.CompanyLeverage) -> str:
+    """Råvaran i jämförelsen; källan på en egen dämpad rad (som namnet under tickern) så att den smala
+    kolumnen på telefonen inte bryts i fyra rader."""
+    if not r.commodity:
+        return "—"
+    how = cc.SOURCE_NOTE.get(r.source)
+    sub = f"<br><span style='color:{DIM};font-size:0.75rem;'>{how}</span>" if how else ""
+    return f"{ce.commodity_label(r.commodity)}{' 🔒' if r.locked else ''}{sub}"
+
+
 def _comparison(rows: list) -> None:
     _section("📋 JÄMFÖRELSE", "rankad efter resultathävstång, sedan kursbeta")
 
@@ -102,7 +120,7 @@ def _comparison(rows: list) -> None:
 
     body = "".join(
         f"<tr><td style='text-align:left;'><b>{r.ticker}</b><br><span style='color:{DIM};font-size:0.68rem;'>"
-        f"{(r.name or '')[:22]}</span></td><td>{(r.commodity or '—').capitalize()}{' 🔒' if r.locked else ''}</td>"
+        f"{(r.name or '')[:22]}</span></td><td>{_commodity_cell(r)}</td>"
         + lev_cell(r) + beta_cell(r) + five_cell(r) + "</tr>" for r in rows)
     shock = f"{cc.STOCK_SHOCK_PCT:+.0f} %".replace("-", "−")
     head = "".join(f"<th>{h}</th>" for h in ("Råvara", "Resultat-<br>hävstång", "Break-even",
@@ -111,6 +129,10 @@ def _comparison(rows: list) -> None:
     st.markdown(f"<div style='overflow-x:auto;'><table style='width:100%;font-size:0.78rem;color:{TEXT};"
                 f"text-align:right;'><tr style='color:{DIM};'><th style='text-align:left;'>Bolag</th>{head}</tr>"
                 f"{body}</table></div>", unsafe_allow_html=True)
+    for r in rows:                                   # varför en rad saknar råvara eller prisserie — och vad du gör
+        hint = ce.commodity_hint(r)
+        if hint:
+            note(f"<b>{r.ticker}</b>: {hint}")
     note("Verksamhetens nedsida gäller BOLAGET, inte aktien: STARK = FCF (annars EBITDA) positivt även vid "
          "råvara −30 %, MÅTTLIG = vid −20 % men inte −30 %, SKÖR = negativt redan vid −20 % — bolaget klarar "
          "sig utan nyemission. Aktien kan ändå falla mycket: \"Aktien vid råvara −30 %\" = kursbeta (i "
@@ -125,19 +147,28 @@ def _comparison(rows: list) -> None:
 
 
 # ── Detaljen ─────────────────────────────────────────────────────────────────
-def _detail(r: ce.CompanyLeverage) -> None:
+def _detail(r: ce.CompanyLeverage, proxy_note: bool = True) -> None:
+    """Detaljen för ett bolag. proxy_note: ersättarseriens förklaring (stål, järnmalm, skog, uran) — sidan själv
+    visar den redan under jämförelsen; Thors Råvara-flik visar bara detaljen och behöver den här."""
+    from asymmetry import quick_config as qc
     from asymmetry import quick_leverage as ql
     from asymmetry import quick_scenarios as qs
-    _section(f"🔎 {r.ticker} · {r.name}", (r.commodity or "råvara okänd").capitalize())
+    _section(f"🔎 {r.ticker} · {r.name}", ce.commodity_text(r) or "Råvara okänd")
+    hint = ce.commodity_hint(r)
+    if hint:
+        note(hint)
+    if proxy_note and r.commodity in qc.LEV_PRICE_NOTE:
+        note(qc.LEV_PRICE_NOTE[r.commodity])
     lev, b = r.lev, r.beta
+    com = ce.commodity_label(r.commodity)
     c1, c2, c3 = st.columns(3)
     if lev is None or lev.score is None:
-        c1.markdown(big_card("RESULTATHÄVSTÅNG", "—", f"DATA_GAP: {getattr(lev, 'error', '') or 'saknas'}", GREY),
-                    unsafe_allow_html=True)
+        err = ce.named(getattr(lev, "error", "") or "", r.commodity) or "saknas"
+        c1.markdown(big_card("RESULTATHÄVSTÅNG", "—", f"DATA_GAP: {err}", GREY), unsafe_allow_html=True)
         c2.markdown(big_card("BREAK-EVEN", "—", "kräver resultathävstång", GREY), unsafe_allow_html=True)
     else:
         c1.markdown(big_card("RESULTATHÄVSTÅNG", f"{lev.score}/10",
-                             f"{r.commodity} +20 % → {lev.basis} {lev.response_pct:+.0f} % · {lev.flag} "
+                             f"{com} +20 % → {lev.basis} {lev.response_pct:+.0f} % · {lev.flag} "
                              f"(FCF/EBITDA vid −20/−30 %: " + " / ".join(f"{v:,.0f} M" for v in lev.downside.values())
                              + ")",
                              _FLAG_COLOR.get(lev.downside_label, GREY)), unsafe_allow_html=True)
@@ -153,9 +184,10 @@ def _detail(r: ce.CompanyLeverage) -> None:
         c3.markdown(big_card("KURSBETA", "—", f"DATA_GAP: {r.beta_error}", GREY), unsafe_allow_html=True)
     else:
         mv, basis = cb.stock_move(b)
-        sub = (f"upp {b.up_beta:.1f}× · ned {b.down_beta:.1f}×" if b.up_beta is not None and b.down_beta is not None
-               else "för få upp-/nedveckor") + f" · R² {b.r2:.2f} · {b.weeks} veckor · aktien vid " \
-              f"{r.commodity} {cc.STOCK_SHOCK_PCT:+.0f} % ≈ {mv:+.0f} % ({basis})"
+        updn = (f"upp {b.up_beta:.1f}× · ned {b.down_beta:.1f}×" if b.up_beta is not None and b.down_beta is not None
+                else "för få upp-/nedveckor")
+        sub = (f"{updn} · R² {b.r2:.2f} · {b.weeks} veckor · aktien vid {com} {cc.STOCK_SHOCK_PCT:+.0f} % ≈ "
+               f"{mv:+.0f} % ({basis})")
         c3.markdown(big_card("KURSBETA", f"{b.beta:.2f}×", sub + (" · ⬆ asymmetri" if b.asymmetric else ""),
                              AMBER if b.weak else CYAN), unsafe_allow_html=True)
 
@@ -180,11 +212,13 @@ def _custom_price(r: ce.CompanyLeverage, qs, ql) -> None:
     cp = (r.data or {}).get("commodity_px") or {}
     p0, fx = cp.get("p0"), cp.get("fx_now") or 1.0
     if not p0 or r.eng is None or r.eng.error:
-        note(f"Fritt råvarupris kräver bolagets värderingskedja: {getattr(r.eng, 'error', '') or 'saknas'}.")
+        note(f"Fritt råvarupris kräver bolagets värderingskedja: "
+             f"{ce.named(getattr(r.eng, 'error', '') or '', r.commodity) or 'saknas'}.")
         return
     now_usd = p0 / fx
     lo, hi = cc.CUSTOM_PCT_RANGE
-    pct = st.slider(f"{r.commodity.capitalize()}-pris mot i dag (%)", lo, hi, 0, 5, key=f"cl_pct_{r.ticker}")
+    com = ce.commodity_label(r.commodity)
+    pct = st.slider(f"{com}-pris mot i dag (%)", lo, hi, 0, 5, key=f"cl_pct_{r.ticker}")
     usd = now_usd * (1 + pct / 100)
     steps = [("Valt pris", usd)] + [(f"{p:+.0f} %", now_usd * (1 + p / 100)) for p in (-30, -20, 0, 20, 50)
                                     if p != pct]
@@ -203,7 +237,7 @@ def _custom_price(r: ce.CompanyLeverage, qs, ql) -> None:
         f"<td>{'—' if p.share_price is None else f'{p.share_price:,.2f}'}</td></tr>" for p in pts)
     st.markdown(f"<div style='overflow-x:auto;'><table style='width:100%;font-size:0.76rem;color:{TEXT};"
                 f"text-align:right;'><tr style='color:{DIM};'><th style='text-align:left;'></th>"
-                f"<th>{r.commodity.capitalize()} ({unit})</th><th>Intäkt M</th><th>EBITDA M</th><th>FCF M</th>"
+                f"<th>{com} ({unit})</th><th>Intäkt M</th><th>EBITDA M</th><th>FCF M</th>"
                 f"<th>Eget kapital M</th><th>× börsvärde</th><th>Kurs {ccy}</th></tr>{body}</table></div>",
                 unsafe_allow_html=True)
     note(f"Samma kedja som 5×-motorn: pris → bolagets egen linje → EV med egen median "
@@ -231,9 +265,10 @@ def beta_chart(r: ce.CompanyLeverage) -> Optional[go.Figure]:
     fig.add_trace(go.Scatter(x=[lo, hi], y=[r.beta.beta * lo, r.beta.beta * hi], mode="lines",
                              name=f"beta {r.beta.beta:.2f}×", line=dict(color=GOLD, dash="dot")))
     layout = {k: v for k, v in PLOTLY_LAYOUT.items()}
-    layout.update(title=dict(text=f"AKTIEN MOT {r.commodity.upper()} — VECKOAVKASTNING %",
+    com = ce.commodity_label(r.commodity)
+    layout.update(title=dict(text=f"AKTIEN MOT {com.upper()} — VECKOAVKASTNING %",
                              font=dict(size=12, color=CYAN)), height=320,
-                  xaxis=dict(title=f"{r.commodity} %"), yaxis=dict(title="aktie %"),
+                  xaxis=dict(title=f"{com.lower()} %"), yaxis=dict(title="aktie %"),
                   legend=dict(orientation="h", y=-0.25, font=dict(color=DIM, size=10)))
     fig.update_layout(**layout)
     return fig

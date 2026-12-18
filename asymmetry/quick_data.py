@@ -44,15 +44,45 @@ def _api_default():
         return None
 
 
+# Bolagsnamnet ur Yahoos kurssvar följer med kursserien (Series.attrs) — reserv när .info stryps
+YAHOO_NAME_ATTR = "yahoo_name"
+
+
 def _prices_default(sym: str):
     import yfinance as yf
-    h = yf.Ticker(sym).history(period="2y", auto_adjust=True)
-    return None if h is None or h.empty else h["Close"].dropna()
+    tk = yf.Ticker(sym)
+    h = tk.history(period="2y", auto_adjust=True)
+    if h is None or h.empty:
+        return None
+    closes = h["Close"].dropna()
+    closes.attrs[YAHOO_NAME_ATTR] = _chart_name(tk)
+    return closes
+
+
+def _chart_name(tk) -> str:
+    """longName/shortName ur svaret som kurserna kom i — ingen extra fråga. yfinance har inget publikt fält
+    för det utan en ny fråga (history_metadata hämtar en timserie), så det privata läses; tomt om det ändras."""
+    try:
+        meta = getattr(getattr(tk, "_price_history", None), "_history_metadata", None) or {}
+        return str(meta.get("longName") or meta.get("shortName") or "").strip()
+    except Exception:
+        return ""
 
 
 def _info_default(sym: str) -> dict:
     from contrarian_alpha.engine import yahoo_info
     return yahoo_info(sym)
+
+
+def _yahoo_answered(info) -> bool:
+    """Samma regel som temauppslaget (ember.regime.yahoo_answered): svaret måste bära bransch, sektor eller en
+    instrumenttyp utan bransch — annars svarade Yahoo inte, hur många nycklar dicten än har."""
+    try:
+        from ember.regime import yahoo_answered
+    except Exception as exc:                            # pragma: no cover
+        logger.debug("yahoo_answered: %s", exc)
+        return bool(info)
+    return yahoo_answered(info)
 
 
 def _meta(api, iid: int) -> tuple:
@@ -180,6 +210,53 @@ def _theme_default(sym: str) -> Optional[str]:
     except Exception as exc:
         logger.debug("detect_theme %s: %s", sym, exc)
         return None
+
+
+def _theme_mapped(sym: str) -> Optional[str]:
+    """Temat ur det som finns lokalt (temakartan, registret, arket, Holdings) — ingen Yahoo-fråga."""
+    try:
+        from ember.regime import detect_theme
+        return detect_theme(sym, auto=False)
+    except Exception as exc:
+        logger.debug("detect_theme %s: %s", sym, exc)
+        return None
+
+
+def _theme_answered(sym: str) -> bool:
+    """True när ember.regime:s Yahoo-uppslag har ett riktigt svar för symbolen (cachat)."""
+    try:
+        from ember.regime import yahoo_theme_answered
+        return yahoo_theme_answered(sym)
+    except Exception as exc:                            # pragma: no cover
+        logger.debug("yahoo_theme_answered %s: %s", sym, exc)
+        return False
+
+
+def theme_fallback(d: dict, chart_name: str = "") -> tuple:
+    """(tema, källa) när temauppslaget inte gav något — utan nätverk, ur det fetch redan har:
+    Yahoos sektor/bransch (sector_text) och bolagets namn (Börsdata eller Yahoo, och namnet i Yahoos kurssvar)
+    med samma ordlista och hela-ord-regel som ember.regime.yahoo_theme — så svaret blir detsamma som när Yahoo
+    svarar ('First Majestic Silver' → silver). Sist Börsdatas bransch-id (thor.ticker.BRANCH_THEME: olja, kol,
+    uran, guld). Källa 'bransch' | 'namn' | 'Börsdatas bransch'; (None, None) när inget säger råvara."""
+    try:
+        from ember.regime import theme_from_text
+    except Exception as exc:                            # pragma: no cover
+        logger.debug("theme_from_text: %s", exc)
+        return None, None
+    t = str(d.get("ticker") or "").upper()
+    sector = str(d.get("sector_text") or "")
+    names = " ".join(dict.fromkeys(n for n in (str(d.get("name") or "").strip(), str(chart_name or "").strip())
+                                   if n and n.upper() != t))   # tickern själv är inget namn ('GOLD', 'OIL')
+    theme = theme_from_text(f"{sector} {names}")
+    if theme:
+        return theme, "bransch" if theme_from_text(sector) == theme else "namn"
+    try:
+        from thor.ticker import BRANCH_THEME
+        theme = BRANCH_THEME.get(int(d.get("bd_branch_id"))) if d.get("bd_branch_id") is not None else None
+    except Exception as exc:
+        logger.debug("bransch %s: %s", d.get("bd_branch_id"), exc)
+        theme = None
+    return (theme, "Börsdatas bransch") if theme else (None, None)
 
 
 def commodity_prices(theme: Optional[str], currency: Optional[str], series_getter: Callable) -> dict:
@@ -338,6 +415,8 @@ def fetch(ticker: str, api=None, price_getter: Optional[Callable] = None,
     except Exception as exc:
         logger.debug("yahoo info %s: %s", yf_sym, exc)
         info = {}
+    # Yahoo svarade inte (strypt/nere, eller ett dolt HTTP-fel: {'trailingPegRatio': None}) — inget besked om bolaget
+    d["yahoo_error"] = not _yahoo_answered(info)
     if info:
         d["sector_text"] = " ".join(str(info.get(k) or "") for k in ("sector", "industry")).strip()
         if not d.get("source"):
@@ -395,9 +474,27 @@ def fetch(ticker: str, api=None, price_getter: Optional[Callable] = None,
         closes = None
     d.update(_price_stats(closes))
     d["yf_ticker"] = yf_sym
+    chart_name = str((getattr(closes, "attrs", None) or {}).get(YAHOO_NAME_ATTR) or "")
+    if chart_name and d.get("name") == t:
+        d["name"] = chart_name                          # namnet ur kurssvaret när .info inte svarade
 
     # ── Råvaran (Commodity Leverage, utanför 300) ────────────────────────────
-    theme = (theme_getter or _theme_default)(yf_sym)
+    # Källan följer med: 'vald' (låst av anroparen), 'tema' (ember.regime.detect_theme), annars reserven
+    # ur bransch/namn utan nätverk (theme_fallback) — en strypt Yahoo-fråga ska inte göra råvaran okänd.
+    if theme_getter is not None:
+        theme, src = theme_getter(yf_sym), "vald"
+    else:
+        theme, src = _theme_default(yf_sym), "tema"
+        if not theme and yf_sym != t:
+            # Börsdata gav en annan Yahoo-form (t.ex. en .TO-notering) — tickern du skrev kan stå i temakartan
+            theme = _theme_mapped(t)
+        if not theme:
+            theme, src = theme_fallback(d, chart_name)
+    d["commodity_source"] = src if theme else None
+    if d["yahoo_error"] and _theme_answered(yf_sym):
+        # Contrarians .info-cache minns ett strypt svar som {} hela processen — temauppslaget frågar igen
+        # (ember.regime.THEME_RETRY_S) och har Yahoo svarat där vet vi besked om bolaget
+        d["yahoo_error"] = False
     d["commodity_px"] = commodity_prices(theme, d.get("currency"), series_getter or _series_default)
 
     have = sum(1 for k in SCORED_FIELDS if _n(d.get(k)) is not None)

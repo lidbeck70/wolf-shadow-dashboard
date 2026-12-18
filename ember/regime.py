@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional
@@ -221,34 +222,86 @@ def theme_from_sector_text(text: Optional[str]) -> Optional[str]:
     return None
 
 
-_THEME_CACHE: dict = {}          # {TICKER: tema | None} — en Yahoo-fråga per ticker och process
+_THEME_CACHE: dict = {}          # {TICKER: tema | None} — bara svar där Yahoo faktiskt svarade, en fråga per process
+# {TICKER: time.monotonic()} för en fråga som misslyckades (strypt, nätet nere, svar utan identitet — se
+# yahoo_answered). Ett misslyckande är inget besked om bolaget: det cachas inte, men nästa fråga väntar
+# THEME_RETRY_S så att Yahoo inte hamras.
+_THEME_FAILED: dict = {}
+THEME_RETRY_S = 300
+
+
+def theme_from_text(text: Optional[str]) -> Optional[str]:
+    """Tema ur engelsk text — Yahoos bransch, sektor eller bolagsnamn: 'Silver' → silver, 'First Majestic Silver
+    Corp.' → silver, 'Oil & Gas Midstream' → olja. INDUSTRY_KEYWORD_THEME i ordning, första träffen vinner.
+    None när inget ord säger råvara."""
+    from ember.config import INDUSTRY_KEYWORD_THEME
+    low = str(text or "").lower()
+    if not low.strip():
+        return None
+    for kw, th in INDUSTRY_KEYWORD_THEME:
+        # hela ord (plural tillåten): "Golden Energy Offshore" är inte guld, "Golden Ocean" inte heller
+        if re.search(rf"\b{re.escape(kw)}(s|es)?\b", low):
+            return th
+    return None
+
+
+def yahoo_theme_failed(ticker: str) -> bool:
+    """True när Yahoo-frågan för tickern misslyckades nyss (inom THEME_RETRY_S) — då vet vi inget om bolaget."""
+    t = str(ticker or "").strip().upper()
+    failed = _THEME_FAILED.get(t)
+    return failed is not None and time.monotonic() - failed < THEME_RETRY_S
+
+
+def yahoo_theme_answered(ticker: str) -> bool:
+    """True när Yahoo har svarat för tickern i den här processen (svaret ligger i cachen, även 'ingen råvara')."""
+    return str(ticker or "").strip().upper() in _THEME_CACHE
+
+
+def yahoo_answered(info) -> bool:
+    """True när Yahoos .info bär bolagets identitet ur quoteSummary: bransch eller sektor, eller en instrumenttyp
+    som aldrig har bransch (ETF, terminskontrakt, index …). yfinance döljer HTTP-fel som inte är 429 (401 Invalid
+    Crumb, 403, 5xx) och ger då {'trailingPegRatio': None} ur tidsserien i stället för ett fel — det är inget svar,
+    och ett tomt namn där är inget besked om bolaget."""
+    if not isinstance(info, dict):
+        return False
+    if info.get("industry") or info.get("sector"):
+        return True
+    return str(info.get("quoteType") or "").strip().upper() not in ("", "NONE", "EQUITY")
+
+
+def _yahoo_info(sym: str) -> dict:
+    import yfinance as yf
+    return yf.Ticker(sym).info or {}
 
 
 def yahoo_theme(ticker: str, info_getter=None) -> Optional[str]:
     """Tema ur Yahoos bransch: 'Oil & Gas Equipment & Services' → olja,
-    'Gold' → guld, 'Copper' → koppar. Cachas per process. None när Yahoo
-    inte vet eller branschen inte är en råvara (bank, teknik …)."""
-    from ember.config import INDUSTRY_KEYWORD_THEME
+    'Gold' → guld, 'Copper' → koppar. Cachas per process när Yahoo svarade (yahoo_answered) eller namnet
+    bär ett råvaruord. None när Yahoo inte vet eller branschen inte är en råvara (bank, teknik …) —
+    och, utan att cachas, när frågan misslyckades. Yahoo frågas då igen först efter
+    THEME_RETRY_S; en egen info_getter (tester, annan källa) frågas alltid."""
     t = str(ticker or "").strip().upper()
     if not t:
         return None
     if t in _THEME_CACHE:
         return _THEME_CACHE[t]
     if info_getter is None:
-        def info_getter(sym):
-            import yfinance as yf
-            return yf.Ticker(sym).info or {}
-    theme = None
+        if yahoo_theme_failed(t):
+            return None
+        info_getter = _yahoo_info
     try:
         info = info_getter(t) or {}
-        text = " ".join(str(info.get(k) or "") for k in ("industry", "sector", "longName", "shortName")).lower()
-        for kw, th in INDUSTRY_KEYWORD_THEME:
-            # hela ord (plural tillåten): "Golden Energy Offshore" är inte guld, "Golden Ocean" inte heller
-            if re.search(rf"\b{re.escape(kw)}(s|es)?\b", text):
-                theme = th
-                break
-    except Exception as exc:
+    except Exception as exc:                       # t.ex. YFRateLimitError — Yahoo stryper molnets adresser ofta
         logger.debug("yahoo_theme(%s): %s", t, exc)
+        info = {}
+    keys = ("industry", "sector", "longName", "shortName")
+    theme = theme_from_text(" ".join(str(info.get(k) or "") for k in keys)) if isinstance(info, dict) else None
+    # Ett råvaruord (även bara i namnet) är ett besked. Annars måste svaret bära identitet — tomt eller ett dolt
+    # HTTP-fel ({'trailingPegRatio': None}) cachas inte som "ingen råvara".
+    if theme is None and not yahoo_answered(info):
+        _THEME_FAILED[t] = time.monotonic()
+        return None
+    _THEME_FAILED.pop(t, None)
     _THEME_CACHE[t] = theme
     return theme
 
