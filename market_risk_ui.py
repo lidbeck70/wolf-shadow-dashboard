@@ -131,11 +131,12 @@ def _signals(r: mr.MarketRisk) -> None:
             mark, col, state = "●", RED, "LYSER"
         else:
             mark, col, state = "○", GREEN, "av"
+        # 12 px-golvet (LIDSKJALV §8.5): tillståndet och förklaringen stod i 0.7 och 0.72 rem
         rows.append(f"<div style='font-size:0.82rem;color:{TEXT};line-height:1.6;'><span style='color:{col};"
-                    f"font-weight:700;'>{mark}</span> <b>{s['label']}</b> <span style='color:{col};font-size:0.7rem;'>"
-                    f"{state}</span><div style='color:{DIM};font-size:0.72rem;margin-left:16px;'>{s['why']}</div></div>")
+                    f"font-weight:700;'>{mark}</span> <b>{s['label']}</b> <span style='color:{col};font-size:12px;'>"
+                    f"{state}</span><div style='color:{DIM};font-size:12px;margin-left:16px;'>{s['why']}</div></div>")
     st.markdown("".join(rows), unsafe_allow_html=True)
-    st.markdown(f"<div style='color:{DIM};font-size:0.72rem;margin-top:4px;'>Index: {r.source}<br>Bredd: "
+    st.markdown(f"<div style='color:{DIM};font-size:12px;margin-top:4px;'>Index: {r.source}<br>Bredd: "
                 f"{r.breadth_source or '—'}</div>", unsafe_allow_html=True)
     lv = r.level
     st.markdown(f"<div style='margin-top:6px;color:{LEVEL_COLOR.get(lv, DIM)};font-weight:700;letter-spacing:0.1em;'>"
@@ -176,6 +177,8 @@ def _calibration(r: mr.MarketRisk) -> None:
                 f"<tr><td style='text-align:left;'>{e['peak']}</td><td>{e['cross']}</td><td>{e['trough']}</td>"
                 f"<td>{e['depth']:g} %</td><td style='color:{GREEN if e['warned'] else RED};'>"
                 f"{'HÖG' if e['high'] else 'FÖRHÖJD' if e['warned'] else 'missad'}</td></tr>" for e in cal.episodes)
-            st.markdown(f"<table style='font-size:0.78rem;color:{TEXT};text-align:right;'><tr style='color:{DIM};'>"
+            # egen rullruta: vid 320 px är tabellen bredare än sidan och sidan ska inte gå att dra i sidled
+            st.markdown(f"<div style='overflow-x:auto;'><table style='font-size:0.78rem;color:{TEXT};"
+                        f"text-align:right;'><tr style='color:{DIM};'>"
                         f"<th style='text-align:left;'>Topp</th><th>−10 % nåddes</th><th>Botten</th><th>Djup</th>"
-                        f"<th>Varning före</th></tr>{body}</table>", unsafe_allow_html=True)
+                        f"<th>Varning före</th></tr>{body}</table></div>", unsafe_allow_html=True)

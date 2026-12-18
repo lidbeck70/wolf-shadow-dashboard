@@ -11,9 +11,15 @@ import numpy as np
 import yfinance as yf
 import logging
 from datetime import datetime, timedelta
+from html import escape
 from typing import Dict, List, Optional
 
+from ui.tokens import MUTED
+
 logger = logging.getLogger(__name__)
+
+# Rubriken är Positioners sektionsetikett "Rapporter" (holdings.py) — här bara underraden, ordagrann
+SUBTITLE = "Kommande rapporter f\u00f6r dina inneh\u00e5ll (30 dagar)"
 
 # Nordic Gold theme
 BG = "#0c0c12"
@@ -105,14 +111,9 @@ def _fetch_earnings_date(ticker: str) -> dict:
 def render_earnings_calendar(holdings_data: dict):
     """Render the Earnings Calendar section within Holdings tab."""
     try:
-        # Section header
-        st.markdown(
-            f"<div style='border-bottom:2px solid {CYAN};padding-bottom:6px;margin-bottom:16px;'>"
-            f"<h3 style='color:{CYAN};margin:0;letter-spacing:0.08em;'>EARNINGS CALENDAR</h3>"
-            f"<span style='color:{DIM};font-size:0.7rem;'>Kommande rapporter f\u00f6r dina inneh\u00e5ll (30 dagar)</span>"
-            f"</div>",
-            unsafe_allow_html=True,
-        )
+        # Underraden direkt under sektionsetiketten — ingen egen h3, så rubriken syns en gång
+        st.markdown(f"<div class='wolf-note' style='color:{MUTED};font-size:13px;line-height:1.45;"
+                    f"margin:2px 0 6px;'>{escape(SUBTITLE, quote=False)}</div>", unsafe_allow_html=True)
 
         # Collect all tickers with their strategies
         ticker_strategy = {}

@@ -550,7 +550,8 @@ def _tab_portfolio() -> None:
             from ui.components import section
             st.markdown(section("Fysiska metaller"), unsafe_allow_html=True)   # sektionsrubrik i stället för ---
             from portfolio.metals import render_metals_section
-            _page(True, render_metals_section, "Fysiska metaller", "portfolio/metals")
+            _page(True, lambda: render_metals_section(title=False),   # rubriken är sektionsetiketten ovan
+                  "Fysiska metaller", "portfolio/metals")
         from ui import routine             # Morgonrundans sista steg; låst bara foten (navigering, inga innehav)
         routine.footer("holdings")         # så rundan kan avslutas även när innehaven är låsta
     elif sub == "👀 Övervakning":           # utanför låset: listan säger bara vilka aktier som bevakas
