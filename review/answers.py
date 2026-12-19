@@ -2,8 +2,11 @@
 review/answers.py — läs ChatGPT-svaret och tolka varje värde i fältets typ.
 
   read_file(data, name)   det ifyllda arket: Excel (.xlsx, fliken 'Fyll i') eller CSV/TXT/JSON
-  read_text(text)         inklistrat svar: CSV-kodblocket (';', ',' eller tabb) eller JSON — även extraktionens schema
-  coerce(field, raw)      ett värde i fältets typ: decimalkomma, tusentalsmellanrum, %, Ja/Nej, val, 0–2, datum
+  read_text(text)         inklistrat svar: CSV-kodblocket (';', ',' eller tabb), en Markdown-tabell med lodstreck
+                          eller JSON — även extraktionens schema. Ett svar i flera kodblock läses ihop; ett block som
+                          inte gick att läsa står i svarets notes (Answers) i stället för att försvinna tyst
+  coerce(field, raw)      ett värde i fältets typ: decimalkomma, tusentalsmellanrum, %, Ja/Nej, val, 0–2, datum —
+                          en valuta före talet ('USD 1 250') blir enhet, räknas aldrig om
 
 Rubrikraden känns igen både i hela exporten (kolumnerna 'Fyll i: …') och i det korta svaret
 'Ticker;Fältnyckel;Värde;…'. Rena funktioner, ingen Streamlit.
@@ -20,6 +23,7 @@ from datetime import date, datetime
 from typing import Any, Optional
 
 from review import catalog as cat
+from review import units
 
 MAX_TEXT = 1000
 _BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"
@@ -43,6 +47,15 @@ class Answer:
     confidence: str = ""
     comment: str = ""
     who: str = ""                                    # 'Vem fyller' ur hela underlaget — tomt i det korta svaret
+
+
+class Answers(list):
+    """Svarsraderna (en vanlig lista av Answer) plus notes: en rad per sak i svaret som inte lästes, t.ex. ett
+    kodblock — importen visar dem, så att inga rader försvinner utan att du märker det."""
+
+    def __init__(self, rows=(), notes=()):
+        super().__init__(rows)
+        self.notes = list(notes)
 
 
 # ── Rubrikraden ──────────────────────────────────────────────────────────────
@@ -94,19 +107,30 @@ def cell(v) -> Any:
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v).strip()
 
 
-def _answers(rows: list) -> list:
-    """Raderna under rubrikraden som Answer (rubrikraden hittas på 'Fältnyckel'/'Key')."""
-    head_at, cols_at = None, {}
+NO_HEADER = "Hittar ingen rubrikrad med Fältnyckel — svara med arket eller CSV-blocket med rubrikraden ur prompten."
+
+
+def _header(rows: list) -> tuple:
+    """(rubrikradens index, {kolumnindex: fältnamn}) — rubrikraden hittas på 'Fältnyckel'/'Key'; (None, {}) utan."""
     for i, r in enumerate(rows):
         cols = _columns(list(r))
         if "key" in cols.values():
-            head_at, cols_at = i, cols
-            break
+            return i, cols
+    return None, {}
+
+
+def _answers(rows: list, start: int = 0, cols: Optional[dict] = None) -> list:
+    """Raderna under rubrikraden som Answer (rubrikraden hittas på 'Fältnyckel'/'Key'). cols = kolumnerna ur ett
+    tidigare kodblocks rubrikrad: då är alla rader svarsrader (ett fortsättningsblock). start = raderna i de
+    kodblock som lästes före — radnumren löper vidare."""
+    if cols is None:
+        head_at, cols_at = _header(rows)
+    else:
+        head_at, cols_at = -1, cols
     if head_at is None:
-        raise ImportFormatError("Hittar ingen rubrikrad med Fältnyckel — svara med arket eller CSV-blocket med "
-                                "rubrikraden ur prompten.")
+        raise ImportFormatError(NO_HEADER)
     out = []
-    for j, r in enumerate(rows[head_at + 1:], head_at + 2):          # radnummer som i filen (rubriken = rad 1)
+    for j, r in enumerate(rows[head_at + 1:], head_at + 2 + start):  # radnummer som i filen (rubriken = rad 1)
         r = list(r)
         a = Answer(line=j)
         for i, name in cols_at.items():
@@ -138,13 +162,128 @@ def _from_json(obj) -> list:
 
 
 _FENCE = re.compile(r"```[^\n`]*\n(.*?)```", re.S)
+_TAIL = re.compile(r"```[^\n`]*\n(.*)", re.S)          # ett sista staket som aldrig stängs (svaret klipptes av)
+_PIPE = re.compile(r"(?<!\\)\|")                      # lodstreck som skiljer celler (ett '\|' är text i cellen)
+_PIPE_RULE = re.compile(r"^:?-+:?$")                  # Markdown-tabellens |---|:---:|-rad
+_TICKS = re.compile(r"^`([^`]*)`$")                   # `rule:unit_cost` — kodformat i cellen, inte en del av värdet
+_BOLD = re.compile(r"^(\*\*|__)(.+)\1$")              # **Fältnyckel** — fetstil i cellen, inte en del av värdet
+_DELIMS = (";", "\t", ",", "|")
+
+
+def _delim(body: str) -> str:
+    """Avgränsaren ur rubrikraden: ';', tabb, ',' eller '|' (tabell). Först som förr tecknet som raden med Fältnyckel
+    (annars den första) har flest av; hittar det ingen rubrikrad prövas de andra — text ovanför tabellen som nämner
+    'fältnyckel' eller 'key' gör då inte att tabellen läses med fel tecken."""
+    lines = body.splitlines()
+    head = next((ln for ln in lines if _HEAD.search(ln)), lines[0] if lines else "")
+    order = sorted(_DELIMS, key=lambda d: (head.count(d), d == ";"), reverse=True)
+    return next((d for d in order if _header(_rows(body, d))[0] is not None), order[0])
+
+
+def _pipe_rows(body: str) -> list:
+    """En Markdown-tabell som cellistor. Cellerna delas direkt på lodstrecken — ett ';' i en cell är text och
+    texten sätts aldrig ihop igen. |---|-raden och rader utan lodstreck (text runt tabellen) hoppas över. Börjar
+    tabellens rader med '|' är bara sådana rader tabellrader — en textrad med ett '|' i blir aldrig en svarsrad."""
+    lines = [ln.strip() for ln in body.splitlines()]
+    lead = any(s.startswith("|") for s in lines)
+    out = []
+    for s in lines:
+        if not _PIPE.search(s) or (lead and not s.startswith("|")):
+            continue
+        s = s[1:] if s.startswith("|") else s
+        s = s[:-1] if s.endswith("|") and not s.endswith("\\|") else s
+        cells = [c.strip().replace("\\|", "|") for c in _PIPE.split(s)]
+        cells = [_TICKS.sub(r"\1", _BOLD.sub(r"\2", c).strip()).strip() for c in cells]
+        if cells and all(_PIPE_RULE.match(c) for c in cells):
+            continue
+        out.append(cells)
+    return out
+
+
+def _rows(body: str, delim: str) -> list:
+    return _pipe_rows(body) if delim == "|" else list(csv.reader(io.StringIO(body), delimiter=delim))
+
+
+def _filled(r) -> bool:
+    return any(str(c).strip() for c in r)
+
+
+def _numbers(idx: list) -> str:
+    s = [str(i + 1) for i in idx]
+    return s[0] if len(s) == 1 else ", ".join(s[:-1]) + " och " + s[-1]
+
+
+def _unread(idx: list, total: int, rows: bool = False) -> str:
+    """Raden om kodblocken som inte lästes (idx = blockens plats i svaret). rows = något av dem ser ut som
+    tabellrader — då står det också hur ett block utan rubrikrad läses."""
+    note = (f"{len(idx)} kodblock lästes inte (block {_numbers(idx)} av {total}) — kontrollera att svaret kom med "
+            f"helt.")
+    if rows:
+        note += (" Ett block utan rubrikrad läses bara som fortsättning på ett block med rubrikrad: samma tecken "
+                 "mellan kolumnerna och lika många kolumner (en tom sista kolumn får saknas).")
+    return note
+
+
+def _tabular(body: str) -> bool:
+    """Ser blocket ut som tabellrader (någon rad med fler än en cell)? Ett 'Tack!' gör det inte."""
+    return any(len(r) > 1 for r in _rows(body, _delim(body)) if _filled(r))
+
+
+def _blocks(blocks: list) -> Answers:
+    """CSV-blocken eller tabellerna i svarets ordning. Ett block med rubrikrad sätter kolumnerna; ett följande block
+    utan rubrikrad, med samma avgränsare och lika många kolumner i varje rad (en tom sista kolumn får saknas, men
+    Fältnyckel och Värde måste finnas), är en fortsättning och läses ihop med det. Övriga block läses inte — de står
+    i notes. Ingen rubrikrad alls: ImportFormatError som förr."""
+    out, skipped, cur, start = Answers(), [], None, 0
+    for i, body in enumerate(blocks):
+        delim = _delim(body)
+        rows = _rows(body, delim)
+        head_at, cols = _header(rows)
+        if head_at is None:
+            rows = _rows(body, cur[0]) if cur is not None else []      # läst med rubrikblockets avgränsare
+            filled = [r for r in rows if _filled(r)]
+            if not filled or any(not cur[3] <= len(r) <= cur[1] for r in filled):
+                if body:                                               # ett tomt kodblock har inget att tappa
+                    skipped.append(i)
+                continue
+            out += _answers(rows, start, cur[2])
+        else:
+            out += _answers(rows, start)
+            width = len(rows[head_at])
+            need = max((j for j, n in cols.items() if n in ("key", "value")), default=0) + 1
+            cur = (delim, width, cols, max(width - 1, need))           # (avgränsare, kolumner, fält, minst)
+        start += len(rows)
+    if cur is None:                              # ingen rubrikrad i något block — samma fel som förr
+        raise ImportFormatError(NO_HEADER)
+    if skipped:
+        out.notes.append(_unread(skipped, len(blocks), any(_tabular(blocks[i]) for i in skipped)))
+    return out
+
+
+def _fenced(raw: str) -> list:
+    """Kodblocken i svaret: varje block med staket runt, och ett sista block vars staket aldrig stängs (ett avklippt
+    svar — läses till slutet). Står svarets rubrikrad före första staketet är ett ensamt sista staket i stället
+    slutet på ett block vars början inte kom med — då är det inget block, och texten läses som förr."""
+    found = list(_FENCE.finditer(raw))
+    out = [m.group(1).strip() for m in found]
+    tail = _TAIL.search(raw, found[-1].end() if found else 0)
+    if tail:
+        before = raw[:(found[0] if found else tail).start()]
+        if _header(_rows(before, _delim(before)))[0] is None:
+            out.append(tail.group(1).strip())
+    return out
 
 
 def read_text(text: str) -> list:
-    """Inklistrat svar: CSV-kodblocket eller JSON (ett kodstaket runt räcker att det finns)."""
+    """Inklistrat svar: CSV-kodblocket, en Markdown-tabell eller JSON (ett kodstaket runt räcker att det finns).
+
+    Ett svar i flera kodblock läses ihop (_blocks); ett kodblock som inte lästes står i svarets notes (Answers).
+    Har inget kodblock rubrikraden läses hela texten, som när inget staket finns."""
     raw = str(text or "").replace(_BOM, "").strip()
-    blocks = [b.strip() for b in _FENCE.findall(raw)] or [raw]
-    body = next((b for b in blocks if b.startswith(("{", "["))), None)
+    fenced = _fenced(raw)
+    blocks = fenced or [raw]
+    at = next((i for i, b in enumerate(blocks) if b.startswith(("{", "["))), None)
+    body = blocks[at] if at is not None else None
     if body is None and raw.startswith(("{", "[")):
         body = raw
     if body is not None:
@@ -152,12 +291,14 @@ def read_text(text: str) -> list:
             obj = json.loads(body)
         except ValueError as exc:
             raise ImportFormatError(f"JSON-svaret gick inte att läsa: {exc}") from None
-        return _from_json(obj)
-    body = next((b for b in blocks if _HEAD.search(b)), blocks[0])
-    lines = body.splitlines()
-    head = next((ln for ln in lines if _HEAD.search(ln)), lines[0] if lines else "")
-    delim = max((";", "\t", ","), key=lambda d: (head.count(d), d == ";"))
-    return _answers(list(csv.reader(io.StringIO(body), delimiter=delim)))
+        skipped = [i for i, b in enumerate(fenced) if b and i != at] if at is not None else []
+        return Answers(_from_json(obj), [_unread(skipped, len(fenced))] if skipped else [])
+    if fenced:
+        try:
+            return _blocks(fenced)
+        except ImportFormatError:
+            pass        # inget kodblock har rubrikraden — t.ex. bara ett avslutande staket kom med: läs hela texten
+    return _blocks([raw])
 
 
 EMPTY_FILE = ("{name} är tom (0 byte) — filen kom inte med hela. Ladda ner arket från ChatGPT igen (på iPhone: "
@@ -210,6 +351,10 @@ _SPACES = r"\s\xa0\N{NARROW NO-BREAK SPACE}'"
 _NUM = re.compile(rf"^([+\-−–]?)\s*(\d[\d{_SPACES}.,]*)\s*(.*)$")
 _APPROX = re.compile(r"^(?:~|≈|ca\.?\s|c:a\s|cirka\s|approx\.?\s|about\s)", re.I)
 _UNIT_TEXT = re.compile(r"^[%A-Za-zÅÄÖåäö$€£/×.\s0-9]+$")
+# Valuta före talet ('USD 1 250', '$1,250', 'kr 12'): valutakoderna enhetskontrollen känner (units._CCY, tre
+# bokstäver) plus $ € £ och kr — blir talets enhet, räknas aldrig om
+_CCY_CODES = "|".join(c for c in units._CCY if len(c) == 3)
+_CCY_PREFIX = re.compile(rf"^([+\-−–]?)\s*((?:{_CCY_CODES}|kr\.?)(?![A-Za-zÅÄÖåäö])|[$€£])\s*", re.I)
 _BLANKS = {"", "-", "–", "—", "n/a", "na", "null", "none", "saknas", "okänt", "okant", "?", "tomt"}
 _BOOL = {"ja": True, "j": True, "yes": True, "y": True, "true": True, "sant": True, "1": True,
          "nej": False, "n": False, "no": False, "false": False, "falskt": False, "0": False}
@@ -224,11 +369,13 @@ def blank(raw) -> bool:
     return str(raw).strip().lower() in _BLANKS
 
 
-def parse_number(raw) -> tuple:
+def parse_number(raw, currency: bool = True) -> tuple:
     """(tal, enhet efter talet, varning eller fel) ur '1 250,5', '1,250.5', '45 %', '1250 USD/oz'.
 
     (None, '', fel) när det inte är ett tal. Ett ensamt skiljetecken med tre siffror efter ('1,250') läses som
-    decimal — svaret är svenskt — men varnas, för det kan vara tusental."""
+    decimal — svaret är svenskt — men varnas, för det kan vara tusental. En valuta före talet ('USD 1 250',
+    'CAD 45.2 M') blir enheten ('USD', 'CAD M') — talet räknas aldrig om, så enhetskontrollen varnar som för
+    '1 250 USD'. currency=False: ingen valuta före talet (val och poäng 0–2 läses som förr)."""
     if isinstance(raw, bool):
         return None, "", "inte ett tal"
     if isinstance(raw, (int, float)):
@@ -237,6 +384,12 @@ def parse_number(raw) -> tuple:
     warn = ""
     if _APPROX.match(s):
         s, warn = _APPROX.sub("", s).strip(), "ungefärligt värde i svaret"
+    ccy = ""
+    m = _CCY_PREFIX.match(s) if currency else None
+    if m:
+        ccy, s = m.group(2), (m.group(1) + s[m.end():]).strip()
+        if _APPROX.match(s):                                             # 'USD ~1 200'
+            s, warn = _APPROX.sub("", s).strip(), "ungefärligt värde i svaret"
     m = _NUM.match(s)
     if not m:
         return None, "", f"inte ett tal (”{raw}”)"
@@ -258,6 +411,8 @@ def parse_number(raw) -> tuple:
         return None, "", f"inte ett tal (”{raw}”)"
     if rest and not _UNIT_TEXT.match(rest):
         return None, "", f"inte ett tal (”{raw}”)"
+    if ccy:                                                              # 'USD' + 'M' → 'USD M', '$' + '/oz' → '$/oz'
+        rest = ccy + ("" if not rest or rest.startswith("/") else " ") + rest
     return (-v if sign in ("-", "−", "–") else v), rest, warn
 
 
@@ -291,7 +446,7 @@ def _choice(f: cat.SheetField, raw) -> tuple:
     for c in f.choices:
         if str(c).strip().lower() == s.lower():
             return c, ""
-    v, _u, _w = parse_number(raw)
+    v, _u, _w = parse_number(raw, currency=False)
     if v is not None:
         for c in f.choices:
             if isinstance(c, (int, float)) and not isinstance(c, bool) and float(c) == v:
@@ -332,7 +487,7 @@ def coerce(f: cat.SheetField, raw) -> tuple:
         b = _BOOL.get(str(raw).strip().lower())
         return (b, "", "", "") if b is not None else (None, f"Ja eller Nej krävs (”{raw}”)", "", "")
     if kind == cat.SCORE02:
-        v, _u, _w = parse_number(raw)
+        v, _u, _w = parse_number(raw, currency=False)
         if v is None:
             m = re.match(r"^\s*([0-2])\s*(?:p|poäng)?\s*(?:[—–\-:(].*)?$", str(raw))
             v = float(m.group(1)) if m else None
