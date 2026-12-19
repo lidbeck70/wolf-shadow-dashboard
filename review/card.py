@@ -48,6 +48,10 @@ _TIP = (f'{_P} .stButton > div > button[kind="secondary"]',
         f'{_P} .stButton [data-testid="stTooltipHoverTarget"] > button[kind="secondary"]')
 _TIP_BTN = ", ".join(_TIP)
 _TIP_BTN_IN = ", ".join(f'{t} [data-testid="stMarkdownContainer"], {t} p' for t in _TIP)
+# Panelens sekundärutseende för knappar med tooltip — delas med Poängmodellens 'Hämta nu' (scoring.FETCH_CSS)
+TIP_DECL = (f"min-height: 44px; padding: 0 16px; border-radius: 10px; border: 1px solid {ACCENT};\n"
+            f"    background: rgba(0,229,255,.08); color: {ACCENT}; font-family: {FONT_UI}; font-size: 14px; "
+            f"font-weight: 600;\n    letter-spacing: .06em; text-transform: uppercase;")
 _FLOOR = ",\n".join(f'{_P} [style*="font-size:{v}"], {_P} [style*="font-size: {v}"]' for v in _SMALL)
 _SUMMARY = ' > [data-testid="stExpander"] > details > summary'   # nyckeln sitter på stLayoutWrapper runt stExpander
 CSS = f"""
@@ -113,9 +117,7 @@ CSS = f"""
 .st-key-arken_fiat summary {{ min-height: 44px; box-sizing: border-box; }}
 /* Knappar med tooltip (help=: "Hämta nu", "Hämta EV nu") ligger ett omslag längre ned än skalets
    '.stButton > button' — samma sekundärutseende och 44 px (som Thor, PR 20) */
-{_TIP_BTN} {{ min-height: 44px; padding: 0 16px; border-radius: 10px; border: 1px solid {ACCENT};
-    background: rgba(0,229,255,.08); color: {ACCENT}; font-family: {FONT_UI}; font-size: 14px; font-weight: 600;
-    letter-spacing: .06em; text-transform: uppercase; }}
+{_TIP_BTN} {{ {TIP_DECL} }}
 {_TIP_BTN_IN} {{ font: inherit; letter-spacing: inherit; }}
 /* Toppen i kortet: domen och (när kortet är klart) "Registrera beslut" direkt under */
 [class*="st-key-sc_top_"] {{ gap: 8px; }}

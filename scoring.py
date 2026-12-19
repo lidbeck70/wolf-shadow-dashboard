@@ -31,6 +31,7 @@ import csv_export
 import storage
 import storage_ui
 from ui.components import confirm_delete, page_header
+from review.card import TIP_DECL
 from review.newrow import new_row, registry_identity
 import controls as ctl
 import controls_ui
@@ -343,7 +344,40 @@ def _save(data: dict) -> None:
 
 
 # ── UI ───────────────────────────────────────────────────────────────────────
+# 'Hämta nu' (refresh_ui.fetch_button) har help= och ligger därför ett omslag under skalets '.stButton > button' — på
+# datorn i stTooltipHoverTarget, på pekskärm i ett eget omslag — och fick Streamlits standardknapp. Rick Rule och
+# Royalty C får panelens sekundärutseende av arkens sidregel (review/card, pr_page); Poängmodell har ingen sådan
+# sidbehållare, så regeln väljer knappen på dess egen nyckel (sc_live_<id>). Samma deklarationer och 44 px som där
+# (review/card.TIP_DECL).
+_LIVE_TIP = ('[class*="st-key-sc_live_"] .stButton > div > button[kind="secondary"]',
+             '[class*="st-key-sc_live_"] .stButton [data-testid="stTooltipHoverTarget"] > button[kind="secondary"]')
+_LIVE_TIP_BTN = ", ".join(_LIVE_TIP)
+_LIVE_TIP_IN = ", ".join(f'{t} [data-testid="stMarkdownContainer"], {t} p' for t in _LIVE_TIP)
+FETCH_CSS = f"""
+{_LIVE_TIP_BTN} {{ {TIP_DECL} }}
+{_LIVE_TIP_IN} {{ font: inherit; letter-spacing: inherit; }}
+"""
+
+
+def _style() -> None:
+    """FETCH_CSS i en dold stilbehållare (ui/shell.page_style, pcss_scoring), en gång per körning. Får aldrig fälla
+    sidan."""
+    try:
+        from streamlit.errors import StreamlitDuplicateElementKey
+
+        from ui.shell import page_style
+    except Exception:                                   # pragma: no cover
+        return
+    try:
+        page_style(FETCH_CSS, "scoring")
+    except StreamlitDuplicateElementKey:
+        pass
+    except Exception:                                   # pragma: no cover
+        pass
+
+
 def render_scoring_page() -> None:
+    _style()                                            # 'Hämta nu' i panelens knappstil (FETCH_CSS)
     data = _load()
     storage_ui.save_bar(STORE, "Poängmodellen")
     page_header("Poängmodell", f"Fem faktorer 0–2. {CORE_MIN}–10 = kärninnehav · "

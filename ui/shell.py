@@ -360,6 +360,9 @@ BTN_AS_SECONDARY = (BTN_SECONDARY, '[data-testid="stDownloadButton"] button[kind
 BTN_PRIMARY = ('.stButton > button[kind="primary"]', '[data-testid="stDownloadButton"] button[kind="primary"]',
                '[data-testid="stFormSubmitButton"] button[kind="primaryFormSubmit"]')
 SAVE_DIRTY = '[class*="st-key-save_"] button[kind="primary"]'         # storage_ui.save_bar: primär = osparat
+# storage_ui.save_bar: "💾 Spara alla (N)" på ARKEN-arken (alltid sekundär) — snackens mål när sidan saknar SAVE_DIRTY,
+# alltså när bara ANDRA ARKEN-ark är osparade (sidans eget 💾 Spara är då sekundär)
+SAVE_ALL = '[class*="st-key-arken_saveall_"] button'
 CONFIRM_DEL = ('[class*="__confirm"] button[kind="primary"]',           # components.confirm_delete: <nyckel>__confirm
                '[class*="st-key-watch_del_"] button[kind="primary"]')   # Övervakningens "Ja, ta bort …" (watch_ui)
 PRIMARY_TEXT = APP_BG     # mörk text på cyan (13,1:1) och bärnsten (7,8:1) — vit text på cyan är 1,5:1
@@ -690,7 +693,8 @@ _NAV_JS = """(function () {
       if (j) { var el = d.getElementById(j.getAttribute('data-jump'));
         if (el) el.scrollIntoView({block: 'start', behavior: B}); }
       if (t.closest('.wolf-snack')) {
-        var s = d.querySelector('[class*="st-key-save_"] button[kind="primary"]');
+        var s = d.querySelector('[class*="st-key-save_"] button[kind="primary"]')
+          || d.querySelector('[class*="st-key-arken_saveall_"] button');
         if (s) s.scrollIntoView({block: 'center', behavior: B}); }
     }, true);
   }

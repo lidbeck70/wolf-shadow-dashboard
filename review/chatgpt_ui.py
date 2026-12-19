@@ -115,6 +115,19 @@ ROUND_ALL = "alla"
 ROUNDS = ("30", "60", ROUND_ALL)
 CODE_FORM = "Svara som kodblock (mobil)"
 ASKED = "rv_asked_"       # + ticker: fälten ChatGPT lämnade tomma i senaste svaret — nästa omgång ställer dem sist
+# + nyckel: ditt val i "Visa prompten" (rv_prompt_), bara i sessionen. Kodblocksformen ritar inte reglaget, och då
+# släpper Streamlit dess värde — med det här står valet kvar när du går tillbaka. Valet gäller hela sessionen, också
+# efter byte av sida eller kort, tills du slår av det. Standard: av, som förut.
+PROMPT_KEEP = "rv_keep_prompt_"
+# + nyckel: rutan runt kodblocksformens prompt. Kopieringsknappen i st.code är 22 × 22 px — på pekskärm och smal skärm
+# får den här en tryckyta på 44 × 44 px med ikonen i mitten; datorn med mus behåller Streamlits knapp.
+CODE_BOX = "rv_codebox_"
+CODE_CSS = f"""
+@media (hover: none), (max-width: 640px) {{
+    [class*="st-key-{CODE_BOX}"] [data-testid="stCode"] [data-testid="stElementToolbarButton"] button {{
+        min-width: 44px; min-height: 44px; justify-content: center; align-items: center; }}
+}}
+"""
 
 
 def _all_stores(stores: Optional[dict]) -> dict:
@@ -190,6 +203,20 @@ def _choices(k: str, scope: bool, importable: bool = True) -> None:
     st.toggle(CODE_FORM, key=f"rv_form_{k}",
               help=f"Ingen fil att ladda ner eller upp: kopiera prompten och klistra in kodblocket ChatGPT svarar "
                    f"med {where}. Poängskalan för varje bedömningsfråga och arkets värden följer med i prompten.")
+
+
+def _keep_prompt(k: str) -> None:
+    """on_change på "Visa prompten": ditt val minns i sessionen (PROMPT_KEEP + nyckel). Skriver inget ark."""
+    st.session_state[PROMPT_KEEP + k] = bool(st.session_state.get(f"rv_prompt_{k}"))
+
+
+def _code_style(k: str) -> None:
+    """CODE_CSS i en dold stilbehållare (ui/shell.page_style) i kodblocksformens ruta. Får aldrig fälla kortet."""
+    try:
+        from ui.shell import page_style
+        page_style(CODE_CSS, f"rvcode_{k}")
+    except Exception:                                   # pragma: no cover
+        pass
 
 
 def _remember_blank(ticker: str, res) -> None:
@@ -317,11 +344,16 @@ def render_export(ticker: str, stores: Optional[dict] = None, sheets=None, key: 
                            mime="text/csv", key=f"rv_csv_{k}", on_click="ignore",
                            help="Semikolonseparerad, samma kolumner som Excel-arket.")
         if code:                                            # kodblocksformen: prompten direkt, ingen fil
-            st.code(_prompt(ex.FORM_CODE), language=None)
-        elif st.toggle("Visa prompten", key=f"rv_prompt_{k}",
-                       help="Texten att klistra in i ChatGPT tillsammans med filen — kopieringsknappen sitter i "
-                            "rutans hörn. Den står också i Excel-arkets flik Instruktion."):
-            st.code(_prompt(), language=None)
+            with st.container(key=CODE_BOX + k):            # kopieringsknappen 44 px på telefonen (CODE_CSS)
+                _code_style(k)
+                st.code(_prompt(ex.FORM_CODE), language=None)
+        else:
+            if f"rv_prompt_{k}" not in st.session_state and st.session_state.get(PROMPT_KEEP + k):
+                st.session_state[f"rv_prompt_{k}"] = True   # ditt val står kvar efter kodblocksformen
+            if st.toggle("Visa prompten", key=f"rv_prompt_{k}", on_change=_keep_prompt, args=(k,),
+                         help="Texten att klistra in i ChatGPT tillsammans med filen — kopieringsknappen sitter i "
+                              "rutans hörn. Den står också i Excel-arkets flik Instruktion."):
+                st.code(_prompt(), language=None)
         if importable:
             live = dict(targets) if targets is not None else dict(rows or {})
             if not reset:

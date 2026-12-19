@@ -352,9 +352,11 @@ _NUM = re.compile(rf"^([+\-−–]?)\s*(\d[\d{_SPACES}.,]*)\s*(.*)$")
 _APPROX = re.compile(r"^(?:~|≈|ca\.?\s|c:a\s|cirka\s|approx\.?\s|about\s)", re.I)
 _UNIT_TEXT = re.compile(r"^[%A-Za-zÅÄÖåäö$€£/×.\s0-9]+$")
 # Valuta före talet ('USD 1 250', '$1,250', 'kr 12'): valutakoderna enhetskontrollen känner (units._CCY, tre
-# bokstäver) plus $ € £ och kr — blir talets enhet, räknas aldrig om
+# bokstäver) plus $ € £ och kr — blir talets enhet, räknas aldrig om. Dollarn med landsprefix ('US$ 1 250', 'C$ 3,5',
+# 'A$ 12') blir ISO-koden (_DOLLAR), alltså samma enhet som 'USD 1 250'
 _CCY_CODES = "|".join(c for c in units._CCY if len(c) == 3)
-_CCY_PREFIX = re.compile(rf"^([+\-−–]?)\s*((?:{_CCY_CODES}|kr\.?)(?![A-Za-zÅÄÖåäö])|[$€£])\s*", re.I)
+_CCY_PREFIX = re.compile(rf"^([+\-−–]?)\s*((?:{_CCY_CODES}|kr\.?)(?![A-Za-zÅÄÖåäö])|(?:US|C|A)\$|[$€£])\s*", re.I)
+_DOLLAR = {"us$": "USD", "c$": "CAD", "a$": "AUD"}
 _BLANKS = {"", "-", "–", "—", "n/a", "na", "null", "none", "saknas", "okänt", "okant", "?", "tomt"}
 _BOOL = {"ja": True, "j": True, "yes": True, "y": True, "true": True, "sant": True, "1": True,
          "nej": False, "n": False, "no": False, "false": False, "falskt": False, "0": False}
@@ -375,7 +377,8 @@ def parse_number(raw, currency: bool = True) -> tuple:
     (None, '', fel) när det inte är ett tal. Ett ensamt skiljetecken med tre siffror efter ('1,250') läses som
     decimal — svaret är svenskt — men varnas, för det kan vara tusental. En valuta före talet ('USD 1 250',
     'CAD 45.2 M') blir enheten ('USD', 'CAD M') — talet räknas aldrig om, så enhetskontrollen varnar som för
-    '1 250 USD'. currency=False: ingen valuta före talet (val och poäng 0–2 läses som förr)."""
+    '1 250 USD'. 'US$ 1 250', 'C$ 3,5' och 'A$ 12' ger på samma sätt USD, CAD och AUD. currency=False: ingen valuta
+    före talet (val och poäng 0–2 läses som förr)."""
     if isinstance(raw, bool):
         return None, "", "inte ett tal"
     if isinstance(raw, (int, float)):
@@ -388,6 +391,7 @@ def parse_number(raw, currency: bool = True) -> tuple:
     m = _CCY_PREFIX.match(s) if currency else None
     if m:
         ccy, s = m.group(2), (m.group(1) + s[m.end():]).strip()
+        ccy = _DOLLAR.get(ccy.lower(), ccy)                              # 'US$' → 'USD' — bara namnet, aldrig talet
         if _APPROX.match(s):                                             # 'USD ~1 200'
             s, warn = _APPROX.sub("", s).strip(), "ungefärligt värde i svaret"
     m = _NUM.match(s)
