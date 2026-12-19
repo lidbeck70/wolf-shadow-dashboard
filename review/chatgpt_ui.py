@@ -15,6 +15,15 @@ kvitto: inskrivet per ark, det som fortfarande saknas för köpbeslut och 💾 f
 till GitHub förrän du trycker där eller på arkets sida. Thors Arken-flik har samma import, utan egna mål: där går
 varje rad till arket den hör till, och kvittot räknar som Thors underlag (köpgrindens position).
 
+Tre val i expandern, standard som förut (samma prompt, Excel och CSV): Omfång — "Alla ark bolaget finns i" ger
+ett underlag för hela bolaget (sessionens ark läses först då; kortets låsta rad och sifferuppdateringen följer
+med, Durrett 10-steg och Wolf Asymmetrys delade fält frågas en gång, och utan registrets karta tas en bar rad som
+kan vara ett annat bolag inte med), Fält per omgång — 30 eller 60 tomma fält i prompten och filen, köpkritiska först
+och de ChatGPT lämnade tomma förra omgången (rv_asked_<ticker>, bara sessionen) sist — och "Svara som kodblock
+(mobil)": prompten visas direkt med poängskalan per fält, och svaret klistras in i rutan nedan utan fil. Det är
+ägarens val att få prompten utan "Visa prompten": då byggs och skickas den vid varje omritning, även med expandern
+stängd.
+
 Svar för fel bolag (rader med annan ticker): EN ruta per bolag överst i importen i stället för en rad per avvisad
 rad — vad som hände och de två vanliga orsakerna (fel kort, eller ChatGPT svarade om fel bolag). Finns bolaget i ett
 ark svaret pekar på: "Öppna XXX och läs in där" (on_click, aldrig när sidan öppnas) lägger svaret i CARRY och sätter
@@ -100,6 +109,101 @@ def _blob() -> Optional[dict]:
         return None
 
 
+# ── Omfång, omgång och svarsform (standard: som förut) ───────────────────────
+SCOPE_HERE, SCOPE_ALL = "Det här arket", "Alla ark bolaget finns i"
+ROUND_ALL = "alla"
+ROUNDS = ("30", "60", ROUND_ALL)
+CODE_FORM = "Svara som kodblock (mobil)"
+ASKED = "rv_asked_"       # + ticker: fälten ChatGPT lämnade tomma i senaste svaret — nästa omgång ställer dem sist
+
+
+def _all_stores(stores: Optional[dict]) -> dict:
+    """Sessionens alla ark (session_stores — läses först när "Alla ark" väljs), med kortets egna lager överst."""
+    out = session_stores()
+    for name, data in (stores or {}).items():
+        if data is not None:
+            out[name] = data
+    return out
+
+
+def _row_on(sheet: str, ticker: str, stores: dict) -> str:
+    """Tickern bolagets rad i arket står på (utan registrets karta, som importen prövar den): radens ticker,
+    Durrett-bolagets nyckel eller Scorecardkortets (routing.card_on). Tom när arket saknar raden."""
+    from review import catalog as cat
+    from review import export as ex
+    from review import routing as rt
+    if sheet == "scorecard":                    # kortet importen skriver i: kandidaten med exakt ticker först
+        key, _card, found = rt.card_key(ticker, stores, None)
+        if not key:
+            key, _card, found = ex.card_for(ticker, stores, None)
+        return rt.card_on(key, found) if key else ""
+    row = ex.find(sheet, ticker, stores, None)
+    if row is None:
+        return ""
+    on = str(cat._as_row(row).get("ticker") or "").strip().upper()
+    if not on and sheet in cat.CONFIDENCE_SHEETS:
+        comps = (stores.get(cat.SHEETS[sheet].store) or {}).get("companies") or {}
+        on = next((str(f).upper() for f in ex._forms(ticker, None) if comps.get(f) is row), "")
+    return on
+
+
+def _all_sheets(ticker: str, own, stores: dict, sheet_map: Optional[dict]) -> tuple:
+    """(arken, utelämnade). Kortets egna ark först (dess låsta rad), sedan övriga ark bolaget finns i
+    (export.sheets_with, där Durrett 10-steg står för Wolf Asymmetry). Från Wolf Asymmetry-kortet följer Durretts
+    övriga fält alltså med — export.merge_shared frågar de delade en gång. Utan registrets karta tas ett annat ark
+    inte med när raden står på en bar form som kan vara ett annat bolag (routing.ambiguous — importen skriver inte
+    dit heller): utelämnade = [(ark, tickern raden står på)]."""
+    from review import catalog as cat
+    from review import export as ex
+    from review import routing as rt
+    mine = [s for s in own or () if s in cat.SHEETS]
+    rest, left = [], []
+    for s in ex.sheets_with(ticker, stores, sheet_map):
+        if s in mine:
+            continue
+        on = "" if sheet_map else _row_on(s, ticker, stores)
+        if on and rt.ambiguous(on, ticker, sheet_map):
+            left.append((s, on))
+        else:
+            rest.append(s)
+    return mine + rest, left
+
+
+def _round_label(o: str) -> str:
+    return o if o == ROUND_ALL else f"{o} fält"
+
+
+def _choices(k: str, scope: bool, importable: bool = True) -> None:
+    """Valen i expandern — värdena läses ur sessionen innan underlaget byggs (render_export), här ritas de.
+    Standard: det här arket, alla fält, svaret som fil — som förut. scope=False (Thors Arken-flik, som redan tar
+    alla ark): inget omfångsval. importable=False (Thor): svaret läses in i ett ark, inte här."""
+    if scope:
+        st.radio("Omfång", [SCOPE_HERE, SCOPE_ALL], horizontal=True, key=f"rv_scope_{k}",
+                 help="Alla ark bolaget finns i: ett underlag för hela bolaget — svaret läses in i varje ark som "
+                      "vanligt, och kvittot har 💾 för alla berörda ark. Arken läses först när du väljer det.")
+    st.radio("Fält per omgång", list(ROUNDS), index=ROUNDS.index(ROUND_ALL), horizontal=True, key=f"rv_round_{k}",
+             format_func=_round_label,
+             help="Hur många tomma fält ChatGPT får i en omgång — i prompten och i filen. Med 30 eller 60 kommer "
+                  "fält som krävs för köpbeslutet först; fält ChatGPT inte hittade förra omgången står sist (också "
+                  "i kodblocksformen). alla = som förut.")
+    where = "under Läs tillbaka svaret" if importable else "i valfritt ark bolaget finns i"
+    st.toggle(CODE_FORM, key=f"rv_form_{k}",
+              help=f"Ingen fil att ladda ner eller upp: kopiera prompten och klistra in kodblocket ChatGPT svarar "
+                   f"med {where}. Poängskalan för varje bedömningsfråga och arkets värden följer med i prompten.")
+
+
+def _remember_blank(ticker: str, res) -> None:
+    """Fälten ChatGPT lämnade tomma i svaret (importer.check: res.blank) minns per bolag i sessionen — nästa
+    omgång ställer dem sist, märkta 'ej hittat förra omgången'. Ett fält svaret fyllde stryks. Bara sessionen:
+    inget ark och inget lager ändras."""
+    key = ASKED + str(ticker or "").strip().upper()
+    old = set(st.session_state.get(key) or ())
+    got = {c.key for c in res.changes} | {f.key for f in res.same_keys}
+    new = (old - got) | {f.key for f in res.blank}
+    if new != old:
+        st.session_state[key] = sorted(new)
+
+
 def render_export(ticker: str, stores: Optional[dict] = None, sheets=None, key: str = "", name: str = "",
                   strategy: str = "", dom_text: str = "", stage: Optional[str] = None, blob=_LOAD,
                   rows: Optional[dict] = None, entry: Optional[dict] = None, importable: bool = True,
@@ -111,29 +215,71 @@ def render_export(ticker: str, stores: Optional[dict] = None, sheets=None, key: 
     'TEL' i arket är TE Connectivity, inte Telenor TEL.OL).
 
     blob=None hoppar över sifferuppdateringen (Scorecardet och Thor, som inte läser den annars): då står tomma
-    Börsdata-fält kvar som Börsdata — förslaget med "Använd" finns i arket. scan = Insider-skanningen (Insider-
-    sidan skickar den): skanningens fält står som Börsdata när den har talet för raden, annars frågas ChatGPT.
+    Börsdata-fält kvar som Börsdata — förslaget med "Använd" finns i arket. "Alla ark" läser den ändå, så att
+    underlaget för bolaget blir detsamma från varje kort. scan = Insider-skanningen (Insider-sidan skickar den):
+    skanningens fält står som Börsdata när den har talet för raden, annars frågas ChatGPT.
 
     Importen skriver i targets={ark: rad eller funktion som ger raden} (standard: rows — platta ark skickar in
     radens eget objekt); bara de arken tar emot svaret härifrån. reset=(id:n, prefix) är kortets widgetnycklar
     som släpps efter inskrivningen (standard: radernas id). importable=False (Thor) visar ingen import.
+
+    Tre val i expandern, standard som förut (samma prompt, Excel och CSV): Omfång (rv_scope_ — i kort med egna
+    ark: "Alla ark bolaget finns i" läser sessionens alla ark först då, kortets låsta rad och sifferuppdateringen
+    följer med), Fält per omgång (rv_round_ — 30/60: lika många tomma ChatGPT-fält i prompten och filen,
+    köpkritiska först, de ChatGPT inte hittade förra omgången sist) och "Svara som kodblock (mobil)" (rv_form_ —
+    prompten visas direkt, svaret klistras in i rutan nedan, ingen fil).
     """
+    from review import catalog as cat
     from review import export as ex
+    k = key or str(ticker or "").strip().upper()
+    scope_all = (importable and sheets is not None
+                 and st.session_state.get(f"rv_scope_{k}", SCOPE_HERE) == SCOPE_ALL)
+    left: list = []
     try:
-        exp = ex.build(ticker, stores if stores is not None else session_stores(), sheets, stage,
-                       _blob() if blob is _LOAD else blob, name, rows, entry, sheet_map, scan)
+        if scope_all:                                       # ägaren valde "Alla ark" — då läses alla ark
+            base = _all_stores(stores)
+            smap = sheet_map if sheet_map is not None else registry_sheet_map()
+            wanted, left = _all_sheets(ticker, sheets, base, smap)
+            locked = dict(rows or {})
+            if "scorecard" in wanted and locked.get("scorecard") is None:
+                # Scorecardkortet importen skriver i (routing.card_key — utan karta kandidaten med exakt ticker)
+                from review import routing as rt
+                _ck, shown, found = rt.card_key(ticker, base, smap)
+                if shown is not None:
+                    locked["scorecard"] = shown
+                    entry = entry if entry is not None else found
+            elif any(s == "scorecard" for s, _on in left):
+                locked["scorecard"] = {}                    # ett annat bolags kort — inte heller dess position
+                entry = entry if entry is not None else {}  # eller kandidat
+            if locked.get("asymmetry") is not None and locked.get("confidence") is None:
+                locked["confidence"] = locked["asymmetry"]  # samma bolagsrad: Durretts fält ur kortets rad
+            # Sifferuppdateringen följer med från alla kort (Scorecardet skickar annars blob=None)
+            exp = ex.merge_shared(ex.build(ticker, base, wanted, stage, _blob() if blob is _LOAD or blob is None
+                                           else blob, name, locked, entry, smap, scan))
+        else:
+            exp = ex.build(ticker, stores if stores is not None else session_stores(), sheets, stage,
+                           _blob() if blob is _LOAD else blob, name, rows, entry, sheet_map, scan)
     except Exception as exc:                                # underlaget får aldrig fälla kortet
         st.caption(f"Underlaget till ChatGPT kunde inte byggas: {exc}")
         return
     if not exp.rows:
         return
-    out = exp.rows
+    rnd = str(st.session_state.get(f"rv_round_{k}", ROUND_ALL))
+    n = int(rnd) if rnd.isdigit() else None
+    code = bool(st.session_state.get(f"rv_form_{k}", False))
+    # de ChatGPT inte hittade förra gången sist — med en omgång eller i kodblocksformen; standardläget orört
+    skip = tuple(st.session_state.get(ASKED + exp.ticker) or ()) if (n or code) else ()
+    out = ex.limit_round(exp.rows, n, skip)                 # standard: alla rader, samma ordning
+    asked = [r for r in out if ex.is_todo(r)]
+    later = {r["key"] for r in exp.rows if ex.is_todo(r)} - {r["key"] for r in asked}
+    note = ex.round_line(len(asked), len(asked) + len(later), sum(1 for r in asked if r.get("_again"))) \
+        if later else ""
     xlsx_name = ex.filename(exp.ticker, "xlsx")
 
-    def _prompt() -> str:
-        return ex.build_prompt(exp.ticker, exp.name, out, strategy, dom_text, exp.missing, xlsx_name)
-    need = sum(1 for r in out if r["required"])
-    k = key or exp.ticker
+    def _prompt(form: str = ex.FORM_FILE) -> str:          # standardvärdena ger prompten som förut
+        return ex.build_prompt(exp.ticker, exp.name, out, strategy, dom_text, exp.missing, xlsx_name,
+                               round_note=note, answer_form=form, later=later)
+    need = sum(1 for r in exp.rows if r["required"])
     # Öppen bara medan ett flyttat svar väntar här — och medan kvittot efter det står kvar, eller ditt eget svar som
     # ersatte det (rv_imp_keep_): en expander som byter expanded=True → False fälls ihop av webbläsaren, och då skulle
     # kvittot efter "Skriv in" — eller svaret du just klistrade in — döljas.
@@ -141,13 +287,24 @@ def render_export(ticker: str, stores: Optional[dict] = None, sheets=None, key: 
     opened = ((importable and _carry_for(exp.ticker) is not None) or (isinstance(rec, dict) and bool(rec.get("moved")))
               or bool(st.session_state.get(f"rv_imp_keep_{k}")))
     with st.expander(TITLE, expanded=bool(opened)):
-        st.caption(f"{need} fält saknas för köpbeslut · {exp.filled}/{len(out)} fält ifyllda. Ladda ner arket, "
-                   f"bifoga det i ChatGPT och klistra in texten nedan. ChatGPT fyller bara i fakta och förslag med "
-                   f"källa — du granskar svaret nedan innan något skrivs in, och 💾 Spara sparar som vanligt.")
+        where = "under Läs tillbaka svaret" if importable else "i valfritt ark bolaget finns i"
+        how = (f"Tryck i promptrutan och på kopieringsknappen i dess hörn, klistra in prompten i ChatGPT och "
+               f"klistra in kodblocket ChatGPT svarar med {where} — ingen fil behövs." if code else
+               "Ladda ner arket, bifoga det i ChatGPT och klistra in texten nedan.")
+        st.caption(f"{need} fält saknas för köpbeslut · {exp.filled}/{len(exp.rows)} fält ifyllda. {how} ChatGPT "
+                   f"fyller bara i fakta och förslag med källa — du granskar svaret nedan innan något skrivs in, och "
+                   f"💾 Spara sparar som vanligt.")
         if exp.absent:
-            from review import catalog as cat
             st.caption("Finns inte i " + ", ".join(cat.SHEETS[s].label for s in exp.absent)
                        + " än — de raderna är en tom mall. Lägg in bolaget i arket för att kunna skriva in svaren.")
+        if left:
+            st.caption("Registrets tickerkarta kunde inte läsas, så "
+                       + ", ".join(f"{cat.SHEETS[s].label} ('{on}')" for s, on in left)
+                       + " togs inte med — raden står utan börssuffix och kan vara ett annat bolag. Läs in svaret "
+                       + ("i det arket." if len(left) == 1 else "i de arken."))
+        _choices(k, importable and sheets is not None, importable)
+        if note:
+            st.caption(note + " Efter Skriv in frågar nästa omgång bara det som fortfarande är tomt.")
         c1, c2 = st.columns(2)
         if ex.xlsx_available():
             c1.download_button("⬇ Excel (.xlsx)", data=lambda: ex.to_xlsx(out, _prompt()) or b"", file_name=xlsx_name,
@@ -159,9 +316,11 @@ def render_export(ticker: str, stores: Optional[dict] = None, sheets=None, key: 
         c2.download_button("⬇ CSV", data=lambda: ex.to_csv(out), file_name=ex.filename(exp.ticker, "csv"),
                            mime="text/csv", key=f"rv_csv_{k}", on_click="ignore",
                            help="Semikolonseparerad, samma kolumner som Excel-arket.")
-        if st.toggle("Visa prompten", key=f"rv_prompt_{k}",
-                     help="Texten att klistra in i ChatGPT tillsammans med filen — kopieringsknappen sitter i rutans "
-                          "hörn. Den står också i Excel-arkets flik Instruktion."):
+        if code:                                            # kodblocksformen: prompten direkt, ingen fil
+            st.code(_prompt(ex.FORM_CODE), language=None)
+        elif st.toggle("Visa prompten", key=f"rv_prompt_{k}",
+                       help="Texten att klistra in i ChatGPT tillsammans med filen — kopieringsknappen sitter i "
+                            "rutans hörn. Den står också i Excel-arkets flik Instruktion."):
             st.code(_prompt(), language=None)
         if importable:
             live = dict(targets) if targets is not None else dict(rows or {})
@@ -548,6 +707,7 @@ def render_import(exp, targets: dict, k: str, reset: tuple = (), on_apply: Optio
     view = None if targets else set(getattr(exp, "sheets", None) or [])  # Thors Arken-flik: de exporterade arken
     plan = rt.plan(exp, targets, reset, stores, storage.load_failed, smap, view)
     res = im.check(answers, plan.exp, plan.writable, plan.blocked)
+    _remember_blank(here, res)                                         # nästa omgång: de tomma sist
     others = im.other_tickers(answers, plan.exp)                       # {ticker: rader} — en ruta per bolag
     rest = im.split_issues(res.issues)[1] if others else list(res.issues)
     _other_boxes(others, answers, plan, stores, smap, k, here, source, set(targets or {}))
