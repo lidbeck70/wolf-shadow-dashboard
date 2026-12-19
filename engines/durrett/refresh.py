@@ -8,7 +8,10 @@ förslag {fältnyckel: Datapoint} — bara sådant som skiljer sig från det
 bolaget redan har, bara fält som gäller bolagets stage, och inga negativa
 tal där fältet inte får vara negativt. Dessutom förslag som härleds ur
 arket självt: stage (motorns klassificering), produktionsenhet (råvarans
-prisenhet) och högsta resurskategori (arkets reserver och resurser).
+prisenhet) och högsta resurskategori (arkets reserver och resurser), och
+(Arken våg 2) första kassaflödesår och metallurgisk säkerhet för en
+producent (fältens egna regler), fullt utspätt antal aktier (basic +
+optioner + warranter) och börsen ur tickerns suffix.
 Inget skrivs utan Använd. Rena funktioner.
 """
 
@@ -440,11 +443,120 @@ def resource_category_offer(company: CompanyInput) -> Optional[tuple]:
     return None
 
 
+# ── Härledda förslag ur arkets egna tal och fältens tryckta regler (Arken våg 2, PR 8) ─────────────────────────────
+# Datapunkterna får varken källtyp eller datum — som ett tal skrivet för hand, så Data Quality inte blåses upp. Texten
+# (note) säger formeln och talen: 'Härlett: <formel> (<tal>)'.
+SHARE_PARTS = (("basic_shares_m", "basic"), ("options_m", "optioner"), ("warrants_m", "warranter"))
+SHARE_EXTRA = (("convertible_shares_m", "konvertibler"), ("other_dilutive_m", "övrigt"))
+SCORE_KEYS = frozenset({"metallurgy_confidence"})      # poängförslag (ett omdöme 0–2), inte tal
+
+
+def _derived(value, key: str, note: str) -> Datapoint:
+    return dp(value, kind="ESTIMATE", source=f"Härlett ur arket: {FIELD_BY_KEY[key].label}", note=note,
+              unit=FIELD_BY_KEY[key].unit)
+
+
+def first_cashflow_year_offer(company: CompanyInput, today=None) -> Optional[tuple]:
+    """('first_cashflow_year', Datapoint, None): innevarande år för en producent — fältets egen regel ('Producenter:
+    innevarande år', confidence.config). Bara när fältet är tomt; ett år du skrivit föreslås aldrig över."""
+    from datetime import date as _date
+    if company.stage != "producer" or company.has("first_cashflow_year"):
+        return None
+    year = (today or _date.today()).year
+    return ("first_cashflow_year", _derived(year, "first_cashflow_year",
+                                            f"Härlett: producent → innevarande år (stage producer, {year})"), None)
+
+
+def metallurgy_offer(company: CompanyInput) -> Optional[tuple]:
+    """('metallurgy_confidence', Datapoint, None): 2 för en producent i produktion — fältets egen skala ('2 kommersiell
+    drift'). Ett poängförslag (SCORE_KEYS). Bara när fältet är tomt; ditt omdöme skrivs aldrig över."""
+    if company.stage != "producer" or company.maturity != "production" or company.has("metallurgy_confidence"):
+        return None
+    return ("metallurgy_confidence", _derived(2, "metallurgy_confidence",
+                                              "Härlett: kommersiell drift → 2 (stage producer, mognad Produktion)"),
+            None)
+
+
+def shares_outstanding_offer(company: CompanyInput) -> Optional[tuple]:
+    """('shares_outstanding_m', Datapoint, nuvarande | None): basic + optioner + warranter (+ konvertibler och övrigt),
+    alla i miljoner (M) som fälten. Kräver basic (> 0), optioner och warranter; konvertibler och övrigt räknas som 0 när
+    de är tomma, och texten säger det. Varje del och det sparade antalet måste stå i miljoner (crosssheet.millions:
+    tom enhet, M, miljoner) — ett antal i tusental ('000') eller styck ('st') räknas aldrig om. Bara när summan skiljer
+    sig från det sparade (ett ändrat delvärde syns som ett nytt förslag). None när något av de tre saknas, en del är
+    negativ, inte går att läsa eller står i en annan enhet."""
+    try:
+        from crosssheet import _x, millions
+    except Exception:                                   # pragma: no cover
+        return None
+    vals, shown, blank = [], [], []
+    for key, label in SHARE_PARTS + SHARE_EXTRA:
+        if not company.has(key):
+            if (key, label) in SHARE_PARTS:
+                return None
+            blank.append(label)
+            continue
+        p = company.get(key)
+        v = company.num(key)
+        if isinstance(p.value, bool) or not millions(p.unit) or v is None or v < 0:
+            return None                                 # ett tal som inte går att läsa räknas aldrig som 0
+        if key == "basic_shares_m" and v <= 0:
+            return None
+        vals.append(v)
+        shown.append(f"{label} {_x(v)}")                # som arkens andra förslag: 3,5 — aldrig 1.2e+08
+    total = round(sum(vals), 4)
+    cur = None
+    if company.has("shares_outstanding_m"):
+        p = company.get("shares_outstanding_m")
+        if not millions(p.unit):
+            return None                                 # det sparade står i en annan enhet: jämförs aldrig
+        cur = company.num("shares_outstanding_m")
+    if cur is not None and abs(cur - total) < 1e-6:
+        return None
+    terms = " + ".join(label for _k, label in SHARE_PARTS + SHARE_EXTRA)
+    zero = f"; {' och '.join(blank)} tomma räknas som 0" if blank else ""
+    note = f"Härlett: {terms} ({' + '.join(shown)} M{zero})"
+    return "shares_outstanding_m", _derived(total, "shares_outstanding_m", note), cur
+
+
 def derived_offers(company: CompanyInput, keys=None) -> list:
-    """[(fältnyckel, Datapoint, nuvarande | None)] som härleds ur arket och registret, inte ur natten: produktionsenhet
-    och högsta resurskategori. keys = bara de fälten (formen förslaget står över)."""
-    out = [o for o in (production_unit_offer(company), resource_category_offer(company)) if o]
+    """[(fältnyckel, Datapoint, nuvarande | None)] som härleds ur arket och registret, inte ur natten: produktionsenhet,
+    högsta resurskategori, första kassaflödesår och metallurgisk säkerhet för en producent, och fullt utspätt antal
+    aktier ur aktiestrukturen. keys = bara de fälten (formen förslaget står över)."""
+    out = [o for o in (production_unit_offer(company), resource_category_offer(company),
+                       first_cashflow_year_offer(company), metallurgy_offer(company),
+                       shares_outstanding_offer(company)) if o]
     return [o for o in out if keys is None or o[0] in keys]
+
+
+# Tickerns suffix → börsen (samma suffix som repots jurisdiktionstabell, contrarian_alpha.resource_scoring)
+SUFFIX_EXCHANGE = {".TO": "TSX", ".V": "TSXV", ".CN": "CSE", ".AX": "ASX", ".ST": "Nasdaq Stockholm",
+                   ".OL": "Oslo Børs", ".HE": "Nasdaq Helsinki", ".CO": "Nasdaq Copenhagen"}
+
+
+def exchange_offer(company: CompanyInput) -> Optional[tuple]:
+    """(börs, text) ur tickerns suffix ('EXB.TO' → TSX) när Börs är tom — bara när land eller region redan står och
+    jurisdiktionspoängen blir densamma med börsen som utan den (score_jurisdiction): poängen läser börsens land när
+    landet saknas eller är okänt, och en TSX-noterad gruva i Mali fick då Kanadas poäng. Börsen är identitet, inte ett
+    fält. None annars."""
+    if str(company.exchange or "").strip():
+        return None
+    country, region = str(company.country or "").strip(), str(company.jurisdiction or "").strip()
+    if not (country or region):
+        return None
+    t = str(company.ticker or "").strip().upper()
+    suffix = next((s for s in SUFFIX_EXCHANGE if t.endswith(s)), None)
+    if suffix is None:
+        return None
+    ex = SUFFIX_EXCHANGE[suffix]
+    try:
+        from contrarian_alpha.resource_scoring import score_jurisdiction
+        if score_jurisdiction(country, ex, region) != score_jurisdiction(country, "", region):
+            return None
+    except Exception:
+        return None
+    where = " och ".join(x for x in (f"land {country}" if country else "", f"region {region}" if region else "") if x)
+    return ex, (f"Förslag: börs {ex} (Härlett: tickerns suffix {suffix} → {ex}). Jurisdiktionen räknas som förut "
+                f"på {where}.")
 
 
 def spot_earnings(s: Optional[dict], company: CompanyInput) -> Optional[dict]:
@@ -473,5 +585,6 @@ def spot_earnings(s: Optional[dict], company: CompanyInput) -> Optional[dict]:
 __all__ = ["proposals", "refresh_row", "ins_id_offer", "commodity_price_offer", "spot_earnings", "Datapoint",
            "AUTO_USD_SOURCES", "quarterly_burn_offer", "stage_offer", "stage_offer_text", "production_unit_offer",
            "production_unit_conflict", "resource_unit_conflict", "quantity_unit_mismatch", "resource_category_offer",
-           "derived_offers",
+           "derived_offers", "first_cashflow_year_offer", "metallurgy_offer", "shares_outstanding_offer",
+           "exchange_offer", "SUFFIX_EXCHANGE", "SCORE_KEYS",
            "CATEGORY_FIELDS"]

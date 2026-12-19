@@ -20,6 +20,11 @@ visar med Använd (refresh_ui.offer). Att rita förslaget skriver ingenting.
                  det hör till samma tal (projekt-NPV:n, eller samma källa och datum som NAV:n). Bara belopp i
                  miljoner USD (musd_fits): rand ('R million'), tusental ('US$ 000') och USD utan skala föreslås
                  aldrig.
+  Båda hållen    (Arken våg 2) Poängmodellens Produktion ur Produktion nu (bara koz guld), DS 'Fullt utspätt
+                 antal aktier' ur antalet aktier i miljoner, CSM:s Fin.behov (Base) ur CapEx − kassa − åtagen
+                 finansiering och Tiggres katalysatorer ur milstolpen och katalysatorlistan. Ett tal som Använd
+                 skrivit på ett platt kort bär källan 'Durrett-arket: …' (review.catalog), och prefill.py
+                 föreslår det aldrig tillbaka.
 
 Rena funktioner; durrett_company och producers_data läser sessionen som judgment_hints.gather_for.
 """
@@ -105,6 +110,21 @@ def producers_data() -> dict:
     try:
         import producers
         d = producers._load()
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def scoring_data() -> dict:
+    """Poängmodellens lager, bara när det redan ligger i sessionen (Poängmodellen eller en hämtning har laddat det).
+    Laddas aldrig härifrån: lagret har en gammal Gist-fil, och en migrerad sådan räknas som osparad — att öppna
+    Durrett eller Wolf Asymmetry fick då Poängmodellen att se osparad ut, och en misslyckad läsning spärrade dess
+    sparande. Tomt annars och vid fel."""
+    try:
+        import streamlit as st
+
+        import scoring
+        d = st.session_state.get(scoring.STORE)
         return d if isinstance(d, dict) else {}
     except Exception:
         return {}
@@ -450,3 +470,161 @@ def scoring_aisc_offer(company, card_commodity, card_ticker="") -> Optional[tupl
     if c is None or not unit_fits(c.unit, CALC_UNIT):
         return None
     return c.value, f"{_head(company, card_ticker)}: {_cost_text('AISC', c, CALC_UNIT)} — {when(c)}"
+
+
+# ── Samma fakta åt båda hållen (Arken våg 2, PR 8) ───────────────────────────
+# Åt andra hållet (granskningsarken → Durrett) går confidence/prefill.py med källan 'Granskningsarket …' — copy()
+# föreslår aldrig en sådan datapunkt tillbaka. Ett tal som Använd här skrivit på ett platt kort bär källan 'Durrett-
+# arket: …' (review.catalog.set_source, bara så länge värdet står kvar) — prefill föreslår aldrig det tillbaka.
+def mark_from_durrett(row: dict, path: str, value, what: str) -> None:
+    """Källan för ett tal som Använd skrivit ur Durrett-arket på ett platt kort: 'Durrett-arket: <vad>'
+    (review.catalog.set_source — den gäller bara så länge värdet står kvar). Tyst vid fel."""
+    try:
+        from review import catalog
+        catalog.set_source(row, path, value, f"{SOURCE}: {what}")
+    except Exception:
+        pass
+
+
+def from_durrett(row, path: str) -> bool:
+    """Står fältets värde på det platta kortet kvar som Använd skrev det ur Durrett-arket (mark_from_durrett)? Då
+    föreslås det aldrig tillbaka till Durrett-arket."""
+    try:
+        from review import catalog
+        return catalog.source_for(row, path).startswith(SOURCE)
+    except Exception:
+        return False
+
+
+def _x(v: float) -> str:
+    """Talet exakt som Använd skriver det, med arkens tecken: 1 250,5 · 0,25 (_g avrundar från 100)."""
+    return f"{float(v):,.4f}".rstrip("0").rstrip(".").replace(",", " ").replace(".", ",")
+
+
+PROD_UNIT = "koz"                  # Poängmodellens 'Produktion (koz/år)'
+_PROD_UNITS = ("", "enheter/år", "enheter", "koz", "koz/år", "koz/yr", "koz/year", "koz per år")
+
+
+def resource_unit(company) -> str:
+    """Durrett-radens Enhet för resurser/produktion ('koz'), tom när den saknas."""
+    try:
+        p = company.get("resource_unit")
+    except Exception:
+        return ""
+    return "" if p is None or p.missing else str(p.value).strip()
+
+
+def gold_koz(company, card_commodity) -> bool:
+    """Står Durrett-radens produktion i koz guld, och är kortet ett guldkort? Poängmodellens Produktion är koz/år
+    (AuEq), Durretts Produktion nu står i Enhet för resurser/produktion. Bara koz och guld på båda sidor — inget räknas
+    om — och inte när Durrett-raden har en biprodukt (AuEq är då inte guldets uns)."""
+    try:
+        from confidence import commodities as com
+        if com.resolve_key(card_commodity) != GOLD or com.resolve_key(getattr(company, "commodity", "")) != GOLD:
+            return False
+    except Exception:
+        return False
+    if str(getattr(company, "secondary_commodity", "") or "").strip():
+        return False
+    return resource_unit(company) == PROD_UNIT
+
+
+def scoring_prod_offer(company, card_commodity, card_ticker="") -> Optional[tuple]:
+    """(koz/år, text) för Poängmodellens 'Produktion (koz/år)' ur Durretts Produktion nu — bara guld i koz (gold_koz)
+    och en datapunkt utan någon annan enhet. Aldrig ett tal som kom ur Poängmodellen (copy)."""
+    if company is None or not gold_koz(company, card_commodity):
+        return None
+    c = _positive(copy(company, "production_current"))
+    if c is None or c.unit.lower() not in _PROD_UNITS:
+        return None
+    return c.value, (f"{_head(company, card_ticker)}: Produktion nu {_x(c.value)} koz/år guld (Enhet för "
+                     f"resurser/produktion koz) — {when(c)}")
+
+
+def millions(unit) -> bool:
+    """Står ett antal i miljoner? Tom enhet = fältets M; annars bara 'M', 'miljoner', 'million' (review.units.parts) —
+    tusental och valutor aldrig."""
+    from review import units
+    s = str(unit or "").strip()
+    return not s or (units.parts(s) == ("", "", "M") and "000" not in s)
+
+
+def ds_shares_offer(company, card_ticker="") -> Optional[tuple]:
+    """(miljoner, text) för DS 'Fullt utspätt antal aktier' ur Durretts Antal aktier (fullt utspätt), som står i M.
+    DS-rutan har ingen fast enhet ('samma enhet som bolaget redovisar'), så texten säger miljoner — och anroparen ger
+    förslaget bara till en tom ruta. Bara ett antal i miljoner (millions)."""
+    c = _positive(copy(company, "shares_outstanding_m"))
+    if c is None or not millions(c.unit):
+        return None
+    return c.value, f"{_head(company, card_ticker)}: fullt utspätt antal aktier {_x(c.value)} miljoner — {when(c)}"
+
+
+def _musd_value(company, key: str) -> tuple:
+    """(värde | None, går att läsa, 'källa, datum' | '') för ett MUSD-fält på Durrett-raden: (None, True, '') när det
+    saknas, (None, False, '') när det står i en annan enhet eller är negativt."""
+    try:
+        p = company.get(key)
+    except Exception:
+        return None, True, ""
+    if p is None or p.missing:
+        return None, True, ""
+    v = _num(p.value)
+    if v is None or v < 0 or not musd_fits(p.unit):
+        return None, False, ""
+    return v, True, when(Copy(v, str(p.unit or ""), str(p.source or "").strip(), str(p.pub_date or "")))
+
+
+def financing_need_offer(company, card_ticker="") -> Optional[tuple]:
+    """(MUSD, text) för CSM:s Fin.behov (Base) på ett utvecklarkort: max(0, CapEx − kassa − åtagen finansiering) ur
+    Durrett-raden — samma räkning som Durrett-motorns ofinansierade CapEx (engines/durrett/scenarios.py). Bara när
+    Durrett-raden har CapEx; en tom kassa eller åtagen finansiering räknas som 0, som i motorn, och texten säger det.
+    Texten ger källa och datum för varje tal som står. Bara belopp i miljoner USD (musd_fits) — annars inget förslag."""
+    capex = _positive(copy(company, "capex_musd"))
+    if capex is None or not musd_fits(capex.unit):
+        return None
+    cash, ok_cash, cash_src = _musd_value(company, "cash_musd")
+    committed, ok_com, com_src = _musd_value(company, "committed_financing_musd")
+    if not (ok_cash and ok_com):
+        return None
+    need = round(max(0.0, capex.value - (cash or 0.0) - (committed or 0.0)), 4)
+    blank = " och ".join(x for x, v in (("kassa", cash), ("åtagen finansiering", committed)) if v is None)
+    nums = f"{_x(capex.value)} − {_x(cash or 0.0)} − {_x(committed or 0.0)} = {_x(need)} MUSD"
+    srcs = "; ".join(f"{what}: {src}" for what, src in (("CapEx", when(capex)), ("kassa", cash_src),
+                                                        ("åtagen finansiering", com_src)) if src)
+    return need, (f"{_head(company, card_ticker)}: Härlett: Fin.behov = max(0, CapEx − kassa − åtagen finansiering) "
+                  f"({nums}{'; ' + blank + ' saknas — räknas som 0' if blank else ''}) — {srcs}")
+
+
+class Catalyst(NamedTuple):
+    """En katalysator ur Durrett-arket: namn, tid som Durrett-raden skriver den och förslagets text."""
+    name: str
+    when: str
+    text: str
+
+
+def durrett_catalysts(company, card_ticker="") -> list:
+    """[Catalyst] ur Durrett-raden: Nästa stora milstolpe med sitt år och katalysatorlistan (Mer → 📅 Katalysatorer)
+    — bara med både namn och tid, tiden som Durrett-raden skriver den. Ett år med decimaler (2027,5) skrivs aldrig om
+    till en månad: den milstolpen tas inte med. En milstolpe som kom ur Tiggre ('Granskningsarket …') föreslås aldrig
+    tillbaka (copy)."""
+    if company is None:
+        return []
+    out, seen = [], set()
+    head = _head(company, card_ticker)
+    ms, year = copy(company, "next_milestone"), copy(company, "next_milestone_year")
+    y = _num(year.value) if year is not None else None
+    name = str(ms.value).strip() if ms is not None else ""
+    if name and y is not None and float(y).is_integer() and y > 0:
+        out.append(Catalyst(name, str(int(y)), f"{head}: nästa stora milstolpe {name} ({int(y)}) — {when(ms)}"))
+        seen.add(name.casefold())
+    for c in getattr(company, "catalysts", None) or []:
+        if not isinstance(c, dict):
+            continue
+        name, exp = str(c.get("name") or "").strip(), str(c.get("expected") or "").strip()
+        src = str(c.get("source") or "").strip()
+        if not name or not exp or name.casefold() in seen or src.startswith(LOOP_SOURCE):
+            continue
+        seen.add(name.casefold())
+        text = f"{head}: katalysator {name} ({exp}) — katalysatorlistan, källa: {src or 'saknas'}"
+        out.append(Catalyst(name, exp, text))
+    return out

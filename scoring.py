@@ -601,9 +601,10 @@ def _rows(data: dict, key: str) -> None:
             # DS (Masterguiden 4.0) — utspädningen är den här strategifamiljens
             # största enskilda risk, så den frågas alltid, oavsett storlek.
             rw, rw_note = (controls_ui.card_runway(row.get("cash"), row.get("burn"))
-                           if key == SPROTT else (None, ""))
+                           if key == SPROTT else controls_ui.sheet_runway("scoring", row["id"], row))
             # sheet: 'Aktier 3 år' och 'Historik' får Börsdatas aktiehistorik (scoring:<id>) som förslag;
-            # runwayn ur kortets kassa och burn, med talen som underlag.
+            # runwayn ur kortets kassa och burn (Sprott), med talen som underlag — Durrett-delen har ingen kassa på
+            # kortet, så dess runway kommer ur sifferuppdateringens kassa ÷ burn (som Tiggre och Rick Rule).
             with st.expander("🧪 DS — utspädningsrisk", expanded=False):
                 if controls_ui.render_ds(row, row["id"], rw, sheet="scoring", runway_note=rw_note,
                                          runway_needs=("cash", "burn") if key == SPROTT else ()):
@@ -724,6 +725,35 @@ def _durrett_aisc_offer(data: dict, row: dict) -> None:
         pass
 
 
+def _apply_prod(data: dict, row: dict, value: float, what: str) -> None:
+    """on_apply för produktionen ur Durrett-arket: källan på kortet (crosssheet.mark_from_durrett — så att talet aldrig
+    föreslås tillbaka till Durrett-arket medan det står kvar), sedan sessionen."""
+    try:
+        import crosssheet
+        crosssheet.mark_from_durrett(row, "prod", value, what)
+    except Exception:
+        pass
+    _save(data)
+
+
+def _durrett_prod_offer(data: dict, row: dict) -> None:
+    """Produktion nu ur Durrett-arket till hjälpräknarens 'Produktion (koz/år)', med Använd — bara guld i koz på båda
+    sidor (crosssheet.scoring_prod_offer); inget räknas om. Att rita skriver ingenting."""
+    try:
+        import crosssheet
+        import refresh_ui
+        hit = crosssheet.scoring_prod_offer(crosssheet.durrett_company(row.get("ticker")), row.get("commodity"),
+                                            row.get("ticker"))
+        if hit:
+            what = hit[1].split(": ", 1)[-1]
+            refresh_ui.offer(row, "prod", hit[0], "produktion", key=f"xs_sc_prod_{row['id']}",
+                             widget_key=f"sc_prod_{row['id']}",
+                             on_apply=lambda: _apply_prod(data, row, hit[0], what), text=hit[1],
+                             bulk=refresh_ui.TAL)
+    except Exception:
+        pass
+
+
 def _durrett_math(data: dict, row: dict) -> None:
     st.markdown(f"<b style='color:{TEXT};'>Värderingen</b> "
                 f"<span style='color:{DIM};font-size:0.78rem;'>"
@@ -786,6 +816,7 @@ def _durrett_math(data: dict, row: dict) -> None:
                                value=_nonneg(row.get("aisc")),
                                key=f"sc_aisc_{row['id']}")
         _durrett_aisc_offer(data, row)
+        _durrett_prod_offer(data, row)
         spot = spot_profit_line(_night_row(row), row.get("commodity"), prod, aisc)
         if spot:
             st.caption(spot.replace("$", "\\$"))

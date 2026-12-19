@@ -226,6 +226,76 @@ def _refresh_pct(sheet: str, row: dict, field: str, row_id=None):
         return None
 
 
+def _ds_shares_offer(row: dict, key: str, prefix: str) -> None:
+    """'Fullt utspätt antal aktier' ur Durrett-arkets antal aktier i miljoner (crosssheet.ds_shares_offer), med Använd
+    — bara till en tom ruta: rutan har ingen fast enhet, och ett tal du redan skrivit kan stå i bolagets egen. Följer
+    med i 'Använd alla tal'. Att rita skriver ingenting."""
+    if ctl._num(row.get("fully_diluted_shares")) is not None:
+        return
+    try:
+        import crosssheet
+        import refresh_ui
+        hit = crosssheet.ds_shares_offer(crosssheet.durrett_company(row.get("ticker")), row.get("ticker"))
+        if hit:
+            refresh_ui.offer(row, "fully_diluted_shares", float(hit[0]), "fullt utspätt antal aktier",
+                             key=f"xs_ds_{prefix}_{key}_fds", widget_key=f"{prefix}_{key}_fully_diluted_shares",
+                             text=hit[1], bulk=refresh_ui.TAL)
+    except Exception:
+        pass
+
+
+# Katalysatorer på kortet som är finansieringsbesked (Tiggre-kedjans 'finansieringsbesked', en emission, en placering)
+FIN_WORDS = ("finans", "financ", "funding", "emission", "placement")
+
+
+def fin_catalysts(row: dict, today=None) -> list:
+    """[(namn, datum)] ur kortets egen katalysatorkalender (Tiggre) som kan vara DS-blockets finansieringskatalysator:
+    namnet säger finansiering (FIN_WORDS) och är ingen rapport (tiggre.is_report: 'Q4 financial report'), datumet går
+    att läsa och har inte passerat (tiggre.catalyst_due — 'snart' och ett förfallet datum låser aldrig upp köpet), och
+    den väntar fortfarande (Väntar eller Försenad 1:a ggn; ingen status = Väntar). today: dagens datum, för tester.
+    Ren funktion."""
+    cats = (row or {}).get("catalysts") or []
+    if not cats:
+        return []
+    try:
+        from datetime import date as _date
+        from tiggre import CAT_LATE_1, CAT_WAITING, catalyst_due, is_report
+    except Exception:                                   # pragma: no cover — utan datumläsningen inget förslag
+        return []
+    waiting = ("", None, CAT_WAITING, CAT_LATE_1)
+    now = today or _date.today()
+    out = []
+    for c in cats:
+        if not isinstance(c, dict) or c.get("status") not in waiting:
+            continue
+        name, when = str(c.get("name") or "").strip(), str(c.get("date") or "").strip()
+        if not name or not any(w in name.casefold() for w in FIN_WORDS) or is_report(name):
+            continue
+        due = catalyst_due(when)
+        if due is not None and due >= now:
+            out.append((name, when))
+    return out
+
+
+def _fin_catalyst_offers(row: dict, key: str, prefix: str) -> None:
+    """Inne i DS ≥ 6-blocket: kortets finansieringskatalysator (fin_catalysts) som förslag på 'Finansieringskatalysator'
+    och 'När', med ett Använd för paret. Låser upp köpet, så det följer aldrig med i ett samlat klick. Inget förslag
+    över en annan text du redan skrivit. Att rita skriver ingenting."""
+    typed = str(row.get("fin_catalyst_text") or "").strip()
+    try:
+        import refresh_ui
+    except Exception:                                   # pragma: no cover
+        return
+    for i, (name, when) in enumerate(fin_catalysts(row)):
+        if typed and typed != name:
+            continue
+        refresh_ui.offer_fields(row, {"fin_catalyst_text": name, "fin_catalyst_date": when},
+                                f"🤖 Katalysatorkalendern på kortet: {name} ({when}) — som finansieringskatalysator",
+                                key=f"ds_{prefix}_{key}_fincat_{i}",
+                                widget_keys={"fin_catalyst_text": f"{prefix}_{key}_fincat",
+                                             "fin_catalyst_date": f"{prefix}_{key}_findate"})
+
+
 def render_ds(row: dict, key: str, runway_years=None,
               prefix: str = "ds", sheet: str = "", runway_note: str = "", runway_needs=()) -> bool:
     """Dilution Score. runway_years ger ett förslag på första fältet (runway_note säger varifrån talet kommer;
@@ -273,6 +343,7 @@ def render_ds(row: dict, key: str, runway_years=None,
                             ctl.DS_BAND_COLOR.get(band, DIM)),
                 unsafe_allow_html=True)
 
+    _ds_shares_offer(row, key, prefix)
     i1, i2 = st.columns(2)
     for (ikey, ilabel), col in zip(ctl.DS_INFO_FIELDS, (i1, i2)):
         cur = row.get(ikey)
@@ -287,6 +358,7 @@ def render_ds(row: dict, key: str, runway_years=None,
     if note:
         if ctl.ds_blocks_buy(row):
             st.error(note)
+            _fin_catalyst_offers(row, key, prefix)
             f1, f2 = st.columns([2, 1])
             txt = f1.text_input("Finansieringskatalysator",
                                 value=row.get("fin_catalyst_text", ""),
@@ -437,6 +509,22 @@ def _card_nav_offer(row: dict, matrix: dict, sc: dict, s: str, key: str, prefix:
                      bulk=refresh_ui.TAL, needs=((row, field),))   # räknat på kortets NAV: hålls om klicket byter den
 
 
+def _financing_need_offer(row: dict, matrix: dict, sc: dict, s: str, key: str, prefix: str) -> None:
+    """Förslag på Base-radens Fin.behov ur Durrett-raden: max(0, CapEx − kassa − åtagen finansiering)
+    (crosssheet.financing_need_offer — bara när Durrett-raden har CapEx), med Använd. Följer med i 'Använd alla tal'.
+    Att rita skriver ingenting; en tom matris läggs i raden först vid klicket."""
+    try:
+        import crosssheet
+        import refresh_ui
+        hit = crosssheet.financing_need_offer(crosssheet.durrett_company(row.get("ticker")), row.get("ticker"))
+        if hit:
+            refresh_ui.offer(sc, "financing_need", hit[0], "Fin.behov", key=f"xs_csm_need_{prefix}_{key}",
+                             widget_key=f"{prefix}_{key}_{s}_need",
+                             on_apply=lambda: _attach_scenario(row, matrix, s, sc), text=hit[1], bulk=refresh_ui.TAL)
+    except Exception:
+        pass
+
+
 def render_csm(row: dict, key: str, kind: str = ctl.PRODUCER,
                prefix: str = "csm", with_fv: bool = False, sheet: str = "") -> bool:
     """Commodity Sensitivity Matrix. Tre scenarier, fem för kärninnehav.
@@ -508,6 +596,7 @@ def render_csm(row: dict, key: str, kind: str = ctl.PRODUCER,
             changed = True
         if s == ctl.BASE and new_kind != ctl.PRODUCER:
             _card_nav_offer(row, matrix, sc, s, key, prefix, sheet)
+            _financing_need_offer(row, matrix, sc, s, key, prefix)
 
     st.caption("Kolumner: scenario · råvarupris · "
                + ("fritt kassaflöde" if new_kind == ctl.PRODUCER

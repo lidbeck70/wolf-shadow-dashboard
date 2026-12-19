@@ -312,6 +312,7 @@ def _sheet(data: dict, company: Optional[CompanyInput]) -> None:
     with st.expander("Identitet och strategi", expanded=False):
         cui.render_commodity_offer(data, company, store=ast.STORE)
         cui.render_stage_offer(data, company, store=ast.STORE)
+        cui.render_exchange_offer(data, company, store=ast.STORE)
         with st.form(f"asym_ident_{company.ticker}"):
             ident = cui.identity_widgets(f"asym_id_{company.ticker}", company)
             tags = list(ast.strategy_tags())
