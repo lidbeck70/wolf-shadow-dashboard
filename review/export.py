@@ -9,7 +9,12 @@ review/export.py — "Underlag till ChatGPT": aktiens fält som kalkylark och en
   to_csv(rows)              samma rader som semikolonseparerad CSV med BOM (csv_export) — reservutgången
   build_prompt(…)           svensk prompt: fyll bara i 'Fyll i'-kolumnerna på ChatGPT- och Bedömningsrader, källa och
                             datum per värde eller tomt, aldrig enhets- eller valutaomräkning, NAV/NPV efter skatt,
-                            0–2 med en mening, rör aldrig 'Bara du'
+                            0–2 med en mening, rör aldrig 'Bara du'. Kodblocksformen (answer_form=FORM_CODE, mobil)
+                            svarar utan fil: varje fält har sin instruktion/poängskala i prompten och arkets värden
+                            står med som bakgrund. Standard är prompten som förut, tecken för tecken
+  limit_round(rows, n, …)   en omgång: högst n tomma ChatGPT/Bedömningsfält (köpkritiska först), fält som inte
+                            hittades förra omgången sist — övriga rader står kvar; samma rader i prompten och filen
+  merge_shared(exp)         Durrett 10-steg och Wolf Asymmetry i samma underlag: varje delat fält frågas en gång
   filename(ticker, ext)     underlag_<ticker>_<datum>.<ext>
 
 Exporten bär också fälten och raderna den lästes ur (fields, source_rows) — importen (review.importer) prövar
@@ -354,6 +359,70 @@ def build_rows(ticker: str, stores: dict, sheets=None, stage: Optional[str] = No
     return build(ticker, stores, sheets, stage, blob).rows
 
 
+def merge_shared(exp: Export) -> Export:
+    """Durrett 10-steg och Wolf Asymmetry delar bolagsraden (samma lager, Wolf Asymmetrys fält är en del av
+    Durretts). Står båda i underlaget ("Alla ark" från Wolf Asymmetry-kortet) frågas varje fält en gång: det första
+    arket (kortets) behåller sina rader och luckor, det andra bidrar med sina övriga fält. En lucka det andra arket
+    har i ett delat fält som det första inte redan listar står kvar — på det första arkets nyckel, med arkets namn i
+    skälet — och raden räknas som köpkritisk. Inget fält och ingen lucka faller bort. Utan båda arken: oförändrat."""
+    both = [s for s in exp.sheets if s in cat.CONFIDENCE_SHEETS]
+    if len(both) < 2:
+        return exp
+    first, second = both[0], both[1]
+    mine = {r.get("_path"): i for i, r in enumerate(exp.rows) if r.get("_sheet") == first}
+    listed = {it.path for it in exp.missing if it.sheet == first and it.path}
+    rows, missing = list(exp.rows), []
+    for it in exp.missing:
+        if it.sheet == second and it.path in mine:
+            if it.path in listed:                       # luckan står redan på det första arket
+                continue
+            listed.add(it.path)
+            reason = f"{cat.SHEETS[second].label}: {it.reason}"
+            it = mis.MissingItem(first, it.path, it.label, reason, it.gate)
+            i = mine[it.path]
+            if not rows[i]["required"]:
+                rows[i] = dict(rows[i], required=f"Ja — {reason}")
+        missing.append(it)
+    exp.rows = sorted((r for r in rows if not (r.get("_sheet") == second and r.get("_path") in mine)), key=_rank)
+    exp.missing = missing
+    return exp
+
+
+# ── Omgångar ─────────────────────────────────────────────────────────────────
+AGAIN = "ej hittat förra omgången"
+
+
+def is_todo(r: dict) -> bool:
+    """Ett fält ChatGPT ska fylla i: Vem fyller är ChatGPT eller Bedömning och fältet är tomt — samma urval som
+    promptens 'Fält att fylla i'."""
+    return r.get("who") in (cat.CHATGPT, cat.BEDOMNING) and cat.is_empty(r.get("value"))
+
+
+def limit_round(rows: list, n: Optional[int] = None, skip=()) -> list:
+    """En omgång av underlaget: högst n av fälten ChatGPT ska fylla i (is_todo), i underlagets ordning — det som
+    krävs för köpbeslut först. Fält i skip (ChatGPT lämnade dem tomma förra omgången) kommer efter de nya och
+    står sist i raderna, märkta '_again' (prompten skriver AGAIN). Övriga rader — ifyllda, Börsdata och Bara du —
+    står kvar som bakgrund. Utan n och skip: raderna oförändrade, i samma ordning. Inget fält försvinner ur arket:
+    nästa omgång frågar det som fortfarande är tomt."""
+    rows = list(rows or [])
+    skip = {str(x) for x in skip or ()}
+    if not n and not skip:
+        return rows
+    todo = [r for r in rows if is_todo(r)]
+    again = [r for r in todo if r.get("key") in skip]
+    asked = ([r for r in todo if r.get("key") not in skip] + again)[:n] if n else todo
+    keep = {id(r) for r in asked}
+    out = [r for r in rows if not is_todo(r) or (id(r) in keep and r.get("key") not in skip)]
+    return out + [dict(r, _again=True) for r in again if id(r) in keep]
+
+
+def round_line(asked: int, total: int, again: int = 0) -> str:
+    """Raden om omgången i prompten: 'Omgång: 60 av 174 fält …'."""
+    tail = f" {again} fält som inte hittades förra omgången står sist." if again else ""
+    return (f"Omgång: {asked} av {total} fält att fylla i — det som krävs för köpbeslut först, resten tar vi i "
+            f"nästa omgång.{tail}")
+
+
 # ── Filerna ──────────────────────────────────────────────────────────────────
 def filename(ticker: str, ext: str, day: Optional[date] = None) -> str:
     safe = re.sub(r"[^A-Za-z0-9_-]+", "-", str(ticker or "aktie").strip()).strip("-") or "aktie"
@@ -501,23 +570,60 @@ RULES = (
     "Svara med det ifyllda arket (.xlsx eller .csv). Kan du inte skicka en fil: svara med ett CSV-kodblock med "
     "semikolon och exakt den här rubrikraden, en rad per ifyllt fält:",
 )
+FORM_FILE, FORM_CODE = "file", "code"      # svaret som ifyllt ark (som förut) eller som CSV-kodblock (mobil)
+# Kodblocksformens sista regel i stället för RULES[-1]: ingen fil, en rad per fält i listan (tomt värde = inte
+# hittat — importen minns det till nästa omgång)
+CODE_RULE = ("Svara ENDAST med ett CSV-kodblock (ingen fil) med semikolon och exakt den här rubrikraden — en rad per "
+             "fält i listan \"Fält att fylla i\", Fältnyckeln exakt som där och Värde tomt där du inte hittar någon "
+             "källa. Värde, Enhet, Källa, Källtyp, Datum, Säkerhet och Kommentar motsvarar kolumnerna \"Fyll i:\":")
+CONTEXT_MAX = 160                          # en lång text i bakgrunden kortas — fältet står kvar i arket
+
+
+def _context_value(r: dict) -> str:
+    """Värde nu för bakgrundslistan: talet som det står (aldrig omräknat), Ja/Nej, text kortad vid CONTEXT_MAX."""
+    v = r.get("value")
+    if isinstance(v, float):
+        s = f"{v:.10g}"
+    else:
+        s = re.sub(r"\s+", " ", str(v)).strip()
+    if len(s) > CONTEXT_MAX:
+        s = s[:CONTEXT_MAX - 1].rstrip() + "…"
+    unit = f" {r['unit']}" if r.get("unit") else ""
+    src = f" ({r['source']})" if r.get("source") else ""
+    return f"{s}{unit}{src}"
 
 
 def build_prompt(ticker: str, name: str, rows: list, strategy: str = "", dom_text: str = "",
-                 missing: Optional[list] = None, file_name: str = "") -> str:
-    """Prompten att klistra in i ChatGPT tillsammans med filen — fungerar också utan fil (fältlistan står med)."""
+                 missing: Optional[list] = None, file_name: str = "", round_note: str = "",
+                 answer_form: str = FORM_FILE, with_hints: Optional[bool] = None, later=()) -> str:
+    """Prompten att klistra in i ChatGPT tillsammans med filen — fungerar också utan fil (fältlistan står med).
+
+    Tillägg (standardvärdena ger prompten som förut, tecken för tecken):
+      round_note   raden om omgången (round_line) under arken
+      answer_form  FORM_CODE: svaret som CSV-kodblock utan fil — ingen 'Bifogat:'-rad, CODE_RULE i stället för
+                   sista regeln, och arkets värden (Värde nu) står med som bakgrund eftersom filen inte följer med
+      with_hints   instruktionen/poängskalan under varje fält att fylla i (standard: med i kodblocksformen)
+      later        fältnycklar som väntar till nästa omgång — 'Saknas för köpbeslut' säger det i stället för nyckeln
+    """
+    code = answer_form == FORM_CODE
+    hints = code if with_hints is None else bool(with_hints)
+    later = set(later or ())
     who = {r.get("key"): r.get("who") for r in rows or []}
     sheets = list(dict.fromkeys(r.get("sheet") for r in rows or [] if r.get("sheet")))
     head = f"Underlag för köpbeslut: {name} ({ticker})" if name else f"Underlag för köpbeslut: {ticker}"
     lines = [head + (f" · strategi {strategy}" if strategy else "")]
     if sheets:
         lines.append("Ark: " + ", ".join(sheets))
-    lines.append(f"Bifogat: {file_name or filename(ticker, 'xlsx')} — fliken \"{SHEET_FILL}\" "
-                 f"(instruktionen står också i fliken \"{SHEET_HELP}\").")
+    if round_note:
+        lines.append(round_note)
+    if not code:
+        lines.append(f"Bifogat: {file_name or filename(ticker, 'xlsx')} — fliken \"{SHEET_FILL}\" "
+                     f"(instruktionen står också i fliken \"{SHEET_HELP}\").")
     lines += ["", "Du hjälper mig att fylla i det som saknas i min granskning av aktien. Panelens regler räknar "
                   "poäng, grindar och beslut själva — du hittar fakta och föreslår bedömningar, och jag granskar "
                   "varje rad innan något skrivs in.", "", "Så här fyller du i:"]
-    lines += [f"{i}. {rule}" for i, rule in enumerate(RULES, 1)]
+    rules = RULES[:-1] + (CODE_RULE,) if code else RULES
+    lines += [f"{i}. {rule}" for i, rule in enumerate(rules, 1)]
     lines.append(ANSWER_HEADER)
 
     gaps = list(missing or [])
@@ -530,16 +636,29 @@ def build_prompt(ticker: str, name: str, rows: list, strategy: str = "", dom_tex
                 tail = " [beslutas av mig — fyll inte i]"
             elif who.get(key) == cat.BORSDATA:
                 tail = " [Börsdata — fylls i arket]"        # regel 1: panelen fyller Börsdata-raderna själv
+            elif key in later:
+                tail = " [nästa omgång — fyll inte i nu]"   # fältet står inte i den här omgångens lista
             else:
                 tail = f" [{key}]"
             lines.append(f"- {sheet} · {it.label} — {it.reason}{tail}")
     if dom_text:
         lines += ["", "Arkens dom just nu (Thor) — bara bakgrund, ändra inget efter den:", dom_text.strip()]
 
+    if code:
+        # filen följer inte med: arkets värden (kolumnen Värde nu) som bakgrund — ChatGPT fyller inte i dem
+        known = [r for r in rows or [] if not is_todo(r) and not cat.is_empty(r.get("value"))]
+        if known:
+            lines += ["", f"Värde nu i arken ({len(known)} st — bara bakgrund, fyll inte i och ändra inget):"]
+            lines += [f"- {r['key']} · {r['label']}: {_context_value(r)}" for r in known]
+
     todo = [r for r in rows or [] if r.get("who") in (cat.CHATGPT, cat.BEDOMNING) and cat.is_empty(r.get("value"))]
     if todo:
-        lines += ["", f"Fält att fylla i ({len(todo)} st — Fältnyckel · fält · enhet · tillåtet):"]
+        lines += ["", f"Fält att fylla i ({len(todo)} st — Fältnyckel · fält · enhet · tillåtet"
+                      + (" · instruktion på raden under" if hints else "") + "):"]
         for r in todo:
             unit = f" · {r['unit']}" if r.get("unit") else ""
-            lines.append(f"- {r['key']} · {r['label']}{unit} · {r['allowed']}")
+            again = f" · {AGAIN}" if r.get("_again") else ""
+            lines.append(f"- {r['key']} · {r['label']}{unit} · {r['allowed']}{again}")
+            if hints and str(r.get("hint") or "").strip():
+                lines.append(f"  Instruktion/definition: {str(r['hint']).strip()}")
     return "\n".join(lines)
