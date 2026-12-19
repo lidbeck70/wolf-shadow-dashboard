@@ -5,6 +5,12 @@ Visar träffarna från screens_scan.py (Gisten: screens.json) för ett ark och
 låter användaren lägga in ett bolag som arkrad med ett klick. Arket äger
 raden efteråt; inget skrivs över. Rena hjälpare (screen_rows, row_to_fields)
 utan Streamlit så de går att testa.
+
+Arken våg 1, PR 5b: kryssa för flera träffar och tryck "➕ Lägg in markerade (N)"
+— samma rad som "➕ Lägg in" (arkets egen Håv-standard), ingen andra rad när
+bolaget redan står i arket i någon form (review.quickadd.place), och sist på
+samma klick Börsdatas tal som förslag (refresh_ui.fetch_many, högst 25). Bara i
+sessionen — 💾 sparar.
 """
 from __future__ import annotations
 
@@ -63,13 +69,52 @@ def sort_rows(rows: list, today: str) -> list:
         -(r.get("mcap_musd") or 0), str(r.get("ticker") or "")))
 
 
+def add_marked(key: str, picks: list, on_add: Callable[[dict], object], sheet: str, data: dict,
+               note: str = "") -> str:
+    """'➕ Lägg in markerade': varje markerad träff som "➕ Lägg in" gör den (on_add, arkets Håv-standard) — utom när
+    bolaget redan står i arket i någon form (review.quickadd.place: 'BOL' för BOL.ST, eller en rad som kan vara
+    bolaget). Sist på samma klick Börsdatas tal för de nya raderna (refresh_ui.fetch_many — bara Börsdata, högst 25,
+    bara sessionen). on_add returnerar raden (dict eller CompanyInput). Returnerar kvittot (escapat)."""
+    import refresh_ui
+    from review import catalog as cat
+    from review import quickadd as qa
+    stores = {cat.SHEETS[sheet].store: data}
+    added, new, skipped = [], [], []
+    for r in picks:
+        fields = row_to_fields(r, key)
+        t = fields["ticker"]
+        state, on = qa.place(sheet, t, stores)
+        if state != qa.MISSING:
+            skipped.append(f"{t} (står som '{on}')" if on and on != t else t)
+            continue
+        row = on_add(fields)
+        added.append(t)
+        if row is not None:
+            new.append(row)
+    text = (f"{len(added)} bolag inlagda i {cat.SHEETS[sheet].label} (i sessionen — 💾 sparar): {', '.join(added)}."
+            if added else "Inga bolag inlagda.")
+    if added and note:
+        text += " " + note
+    if skipped:
+        text += f" Fanns redan i arket, inte inlagda igen: {', '.join(skipped)}."
+    if new:
+        text += " " + refresh_ui.many_text(refresh_ui.fetch_many(sheet, new))
+    return text.replace("$", "\\$")
+
+
 def render_screen_section(key: str, existing: set, on_add: Callable[[dict], None],
-                          key_prefix: Optional[str] = None) -> None:
-    """Expander med håvens träffar och en knapp per rad."""
+                          key_prefix: Optional[str] = None, sheet: Optional[str] = None,
+                          data: Optional[dict] = None, note: str = "") -> None:
+    """Expander med håvens träffar och en knapp per rad. Med sheet (katalogens ark: 'rule', 'royalty', 'sprott',
+    'durrett', 'tiggre', 'confidence') och data (arkets lager i sessionen) även en kryssruta per träff och
+    "➕ Lägg in markerade (N)" (add_marked); note = vad Håvens standard sätter (Royalty C: nivå 2)."""
     blob = load_screens()
     rows, label, error, ts = screen_rows(blob, key)
     kp = key_prefix or key
     title = f"🕸 Håven — {label}: {len(rows)} träffar" + (f" · {ts}" if ts else "")
+    done = st.session_state.pop(f"scr_done_{kp}", None)       # kvittot efter "Lägg in markerade", en gång
+    if done:
+        st.success(done)
     with st.expander(title, expanded=False):
         crit = ((blob.get("screens") or {}).get(key) or {}).get("criteria")
         if crit:
@@ -99,6 +144,15 @@ def render_screen_section(key: str, existing: set, on_add: Callable[[dict], None
                      if q in str(r.get("ticker") or "").lower()
                      or q in str(r.get("name") or "").lower()]
             st.caption(f"{len(shown)} av {len(rows)} matchar.")
+        bulk = sheet is not None and isinstance(data, dict)
+        if bulk:
+            picks = [r for r in shown if str(r.get("ticker") or "").upper() not in existing
+                     and st.session_state.get(f"scr_pick_{kp}_{str(r.get('ticker') or '').upper()}")]
+            if st.button(f"➕ Lägg in markerade ({len(picks)})", key=f"scr_addsel_{kp}", disabled=not picks):
+                st.session_state[f"scr_done_{kp}"] = add_marked(key, picks, on_add, sheet, data, note)
+                st.rerun()
+            st.caption("Kryssa för bolagen: de läggs in som med ➕ Lägg in, och talen hämtas direkt ur Börsdata "
+                       "(högst 25) — förslag på korten, inget sparas förrän 💾." + (f" {note}" if note else ""))
         for r in shown:
             t = str(r.get("ticker") or "").upper()
             is_new = bool(r.get("first_seen")) and r["first_seen"] == today
@@ -125,6 +179,11 @@ def render_screen_section(key: str, existing: set, on_add: Callable[[dict], None
                 unsafe_allow_html=True)
             if t in existing:
                 c2.caption("I arket")
-            elif c2.button("➕ Lägg in", key=f"scr_add_{kp}_{t}"):
+                continue
+            # kryssrutan bredvid knappen (inte ovanför — raden blev dubbelt så hög på datorn); "I arket" ersätter båda
+            box = c2.container(horizontal=True, vertical_alignment="center", gap="small") if bulk else c2
+            if bulk:
+                box.checkbox("Markera", key=f"scr_pick_{kp}_{t}")
+            if box.button("➕ Lägg in", key=f"scr_add_{kp}_{t}"):
                 on_add(row_to_fields(r, key))
                 st.rerun()

@@ -12,8 +12,11 @@ thor/arken.py — Arken-fliken i Thors analysblock: vad arken säger om bolaget,
                    tillbaka: varje rad skrivs i arket den hör till (review.routing), efter granskning och "Skriv in";
                    kvittot har 💾 för de berörda arken
 "Finns inte i arket → lägg in" med knappar till arken. Knapparna öppnar arket med bolaget i fokus (review.focus) —
-Durrett och Sprott på rätt modell i Poängmodellen, och 🧭 Durrett (10-stegsarket) som egen knapp. Utöver importen
-skrivs ingenting här; samma data som arken själva visar.
+Durrett och Sprott på rätt modell i Poängmodellen, och 🧭 Durrett (10-stegsarket) som egen knapp. "➕ Lägg in i <ark>"
+(Arken våg 1, PR 5b) för strategins ark där bolaget saknas: raden in i sessionen (review.quickadd — ingen andra rad när
+en bar eller suffixad form står där; Royalty C får nivå 2, sagt rakt ut), Börsdatas tal som förslag
+(refresh_ui.fetch_many) och sedan samma brygga som arkknapparna. Utöver importen och det klicket skrivs ingenting här
+— 💾 i arket sparar; samma data som arken själva visar.
 """
 
 from __future__ import annotations
@@ -166,10 +169,93 @@ def render(st, data: dict, ident: Ticker, sheets: dict, cands: list, links: dict
     from review.focus import FOCUS, FORMS
     # arket öppnar på samma rad som dossiern läste: formerna följer med fokus ('TEL' är inte Telenor TEL.OL)
     forms = {FORMS: {"ticker": ident.yf, "forms": list(sheets.get("sheet_forms") or [])}}
+    _block("Lägg in", lambda: _add_buttons(st, ident, sheets, strategy, links, jump, forms, note), note)
     cols = st.columns(3)
     for i, (key, label, path, extra) in enumerate(sheet_buttons(links, sheets)):
         cols[i % 3].button(label, key=f"thor_sheet_{key}", on_click=jump,
                            args=(path, FOCUS, ident.yf, {**(extra or {}), **forms}), width="stretch")
+
+
+def add_targets(strategy: str, sheets: dict) -> list:
+    """Strategins granskningsark (thor.dom.REVIEW_KEYS) där dossiern inte hittade bolaget — de som kan få
+    '➕ Lägg in i <ark>'. Ren funktion."""
+    from thor.dom import REVIEW_KEYS
+    reviews = (sheets or {}).get("reviews") or {}
+    return [k for k in REVIEW_KEYS.get(strategy, ()) if k not in reviews]
+
+
+def here_text(ticker: str, on: str, label: str) -> str:
+    """Varför '➕ Lägg in i <ark>' saknas när arket redan har en rad som räknas som samma notering (review.routing:
+    'BOL.ST' för BOL.OL) fast dossiern inte visar den. Oescapad text."""
+    t, o = str(ticker or "").strip().upper(), str(on or "").strip().upper()
+    if o and o != t:
+        return (f"{label} har raden '{o}', som räknas som samma notering som {t} — därför läggs ingen ny rad in "
+                f"härifrån. Öppna arket och kolla raden.")
+    return f"{t} står redan i {label} — öppna arket."
+
+
+def _add_buttons(st, ident: Ticker, sheets: dict, strategy: str, links: dict, jump: Callable, forms: dict,
+                 note: Callable) -> None:
+    """'➕ Lägg in i <ark>' (thor_add_<ark>) för strategins ark där bolaget saknas. review.quickadd.place läser
+    arket i sessionen: står bolaget där på en bar eller suffixad form ritas ingen knapp, och kan en rad vara bolaget
+    utan registrets karta sägs det i stället. Klicket: raden in i sessionen (quickadd.add), Börsdatas tal som förslag
+    (refresh_ui.fetch_many), kvittot till arket och bryggan dit med bolaget i fokus. Att rita skriver ingenting."""
+    keys = add_targets(strategy, sheets)
+    if not keys:
+        return
+    import copy
+
+    import review_link
+    import storage
+    from review import catalog as cat
+    from review import quickadd as qa
+    shown = []
+    for k in keys:
+        sheet = cat.SHEETS[k]
+        err = storage.load_failed(sheet.store)
+        if err:
+            note(escape(f"{sheet.label} kunde inte läsas i den här sessionen ({err}) — ladda om sidan innan "
+                        f"{ident.yf} läggs in där.", quote=False))
+            continue
+        data = storage.session_load(sheet.store, copy.deepcopy(review_link.STORE_DEFAULTS[sheet.store]))
+        state, on = qa.place(k, ident.yf, {sheet.store: data})
+        if state == qa.MAYBE:
+            note(escape(qa.maybe_text(ident.yf, on, sheet.label).replace("\\$", "$"), quote=False))
+        elif state == qa.HERE:                          # dossiern läste inte raden, men arket har bolaget
+            note(escape(here_text(ident.yf, on, sheet.label), quote=False))
+        elif state == qa.MISSING:
+            shown.append((k, sheet, data))
+    if not shown:
+        return
+    _title(st, "LÄGG IN I ARKEN")
+    cols = st.columns(3)
+    for i, (k, sheet, data) in enumerate(shown):
+        if cols[i % 3].button(f"➕ Lägg in i {sheet.label}", key=f"thor_add_{k}", width="stretch"):
+            _add_click(st, ident, k, sheet, data, links, jump, forms)
+    tail = "Raden läggs in i sessionen med namn och Börsdata-id ur registret, och Börsdatas tal hämtas som förslag — " \
+           "inget sparas förrän 💾 i arket."
+    if any(k == "royalty" for k, *_ in shown):
+        tail = f"Royalty C: {qa.level_note()} " + tail
+    note(escape(tail, quote=False))
+
+
+def _add_click(st, ident: Ticker, key: str, sheet, data: dict, links: dict, jump: Callable, forms: dict) -> None:
+    """Klicket på '➕ Lägg in i <ark>': raden in i arkets lager i sessionen, talen ur Börsdata (högst en rad, bara
+    sessionen), kvittot till arket (visas där en gång) och samma brygga som arkknapparna."""
+    import refresh_ui
+    import scoring
+    from review import quickadd as qa
+    from review.focus import FOCUS
+    row, text = qa.add(key, data, ident.yf, name=ident.name or "")
+    st.session_state[sheet.store] = data
+    try:
+        many = refresh_ui.many_text(refresh_ui.fetch_many(key, [row])).replace("$", "\\$")
+    except Exception as exc:                            # hämtningen är en hjälp — raden ligger kvar ändå
+        many = f"Inga tal hämtade: {exc}".replace("$", "\\$")
+    qa.set_receipt(key, f"{text} {many}".strip())
+    extra = {scoring.WHICH_KEY: scoring.WHICH_FOR[key]} if key in scoring.WHICH_FOR else {}
+    jump(links.get(key) or "", FOCUS, ident.yf, {**extra, **forms})
+    st.rerun()
 
 
 def _reviews(st, sheets: dict) -> None:
