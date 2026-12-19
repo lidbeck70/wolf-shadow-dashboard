@@ -1571,6 +1571,14 @@ def _royalty(data: dict) -> None:
                                     ("geo_now", gn, shown["geo_now"]), ("geo_3y", g3y, shown["geo_3y"]))):
                 changed = True
 
+            # Kontrollerna Scorecarden kräver för Royalty C (DS alltid, AQS och CSM över 2 % av totalen) — kortet har
+            # ingen egen position, så alla tre ritas, ihopfällda, som på Rick Rule. Runwayen till DS:s förslag ur
+            # sifferuppdateringens kassa och burn (producers:<id>). Signalen räknar inte med dem.
+            rw, rw_note = controls_ui.sheet_runway("producers", row["id"], row)
+            if controls_ui.render_for_scorecard(row, row["id"], (ctl.SEC_DS, ctl.SEC_AQS, ctl.SEC_CSM), "royalty",
+                                                own="Royaltysignalen", runway_years=rw, runway_note=rw_note):
+                changed = True
+
             # Signalen (förr en ruta här) står överst i kortet — fylls sist, med körningens värden
 
             _chatgpt(data, row, "royalty")

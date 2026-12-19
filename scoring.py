@@ -609,6 +609,11 @@ def _rows(data: dict, key: str) -> None:
                 if controls_ui.render_ds(row, row["id"], rw, sheet="scoring", runway_note=rw_note,
                                          runway_needs=("cash", "burn") if key == SPROTT else ()):
                     _save(data)
+            # AQS och CSM: Scorecarden kräver dem över 2 % av totalen och läser dem ur den här raden — samma block som
+            # på Rick Rule och Tiggre, ihopfällda. Poängen och bedömningen räknar inte med dem.
+            if controls_ui.render_for_scorecard(row, row["id"], (ctl.SEC_AQS, ctl.SEC_CSM), key,
+                                                own="Poängen och bedömningen"):
+                _save(data)
 
             blocked = ctl.ds_blocks_buy(row)
             eff_c, eff_vd = (RED, "KÖP LÅST — hög DS") if blocked else (c, vd)
