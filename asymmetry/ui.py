@@ -449,7 +449,8 @@ def _render_refresh(data: dict, company: CompanyInput) -> None:
     line = refresh_ui.fetched_line(fetch.refresh_row(blob, t), {"name": company.name, "ins_id": company.ins_id}) \
         if live else ""
     if line:
-        st.caption(line.replace("$", "\\$"))
+        reach = refresh_ui.reach_note(ref)                 # vilka andra ark samma hämtning nådde
+        st.caption((line + (" " + reach if reach else "")).replace("$", "\\$"))
     props = fetch.refresh_proposals(blob, company)
     if not props:
         a.caption("🤖 Börsdata: " + ("inga nya tal för raden." if fetch.refresh_row(blob, t)

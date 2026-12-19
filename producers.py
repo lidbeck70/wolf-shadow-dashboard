@@ -805,15 +805,20 @@ def _fresh_row(row: dict) -> dict:
         return {}
 
 
-def _fetch_button(row: dict) -> None:
+def _fetch_button(row: dict, sheet: str = "rule") -> None:
     """'Hämta nu' överst på Rick Rule-kortet (refresh_ui.fetch_button): hela raden ur Börsdata och dagens terminspris för
     kortets råvara blir kortets förslag (EV/EBITDA, nettoskuld/EBITDA, råvarupris, EV, aktier, kurs, FCF 12 mån, DS-
-    runway …) — bara i sessionen; Använd skriver, 💾 sparar."""
+    runway …) — bara i sessionen; Använd skriver, 💾 sparar. sheet='royalty': Royalty C-kortet (ro_live_<id>) — EV/EBITDA
+    nu och medianen, kurs och aktier till P/NAV- och GEO-räknarna. Samma hämtning ger bolagets kort i de andra arken
+    förslagen (refresh_ui.fetch_company)."""
     try:
         import refresh_ui
     except Exception:                                   # pragma: no cover
         return
-    refresh_ui.fetch_button("producers", row, key=f"pr_live_{row['id']}", commodity=row.get("commodity") or None)
+    royalty = sheet == "royalty"
+    refresh_ui.fetch_button("producers", row, key=f"{'ro' if royalty else 'pr'}_live_{row['id']}",
+                            commodity=None if royalty else (row.get("commodity") or None),
+                            refs=lambda: refresh_ui.company_refs(sheet, row))
 
 
 def _night_price_fits(row: dict) -> bool:
@@ -1451,6 +1456,7 @@ def _royalty(data: dict) -> None:
             top = rc.slot() if rc else None             # signalen, räknaren och "Saknas" — fylls sist i kortet
             _identity_note(row)
             changed = _level(row)
+            _fetch_button(row, "royalty")               # Hämta nu: Börsdatas tal som förslag, utan att vänta på natten
 
             p1, p2, p3 = st.columns(3)
             shown = {k: _nonneg(row.get(k)) for k in ("pnav_now", "pnav_bottom", "ev_now", "ev_median",

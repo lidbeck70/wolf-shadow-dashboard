@@ -396,6 +396,19 @@ def _commodity(row: dict, key: str, on_apply) -> bool:
     return refresh_ui.commodity_choice(row, COMMODITIES, key, on_apply, container=sel)
 
 
+def _fetch_button(row: dict, key: str) -> None:
+    """'Hämta nu' på kortet (refresh_ui.fetch_button, sc_live_<id>): bolagets rad ur Börsdata nu (Yahoo som reserv) och
+    dagens terminspris för kortets råvara blir kortets förslag — kassa och burn (Sprott), börsvärde (Durrett), DS-
+    runwayn och aktiehistoriken. Samma hämtning ger bolagets kort i de andra arken förslagen. Bara i sessionen; Använd
+    skriver, 💾 sparar."""
+    try:
+        import refresh_ui
+    except Exception:                                   # pragma: no cover
+        return
+    refresh_ui.fetch_button("scoring", row, key=f"sc_live_{row['id']}", commodity=row.get("commodity") or None,
+                            refs=lambda: refresh_ui.company_refs(key, row))
+
+
 def _night_row(row: dict) -> dict:
     """Nattens rad för kortet (scoring:<id>) ur sifferuppdateringen. Tom utan blob."""
     try:
@@ -511,6 +524,7 @@ def _rows(data: dict, key: str) -> None:
             top = rc.slot() if rc else None
             if _commodity(row, f"sc_com_{row['id']}", lambda: _save(data)):
                 _save(data)
+            _fetch_button(row, key)                     # Hämta nu: Börsdatas tal som förslag, utan att vänta på natten
             if key == SPROTT:
                 _sprott_math(data, row)
                 _extract_section(data, row, SPROTT)
