@@ -21,6 +21,7 @@ Inget sparas härifrån — 💾 Spara sköter GitHub som vanligt. Rena funktion
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -157,9 +158,30 @@ def _bare(k: str, fields: dict) -> list:
     return list({target_key(f): f for f in hits}.values())
 
 
+def _space(s) -> str:
+    return re.sub(r"\s+", " ", str(s or "")).strip()
+
+
+def _sheet_prefix(sheet: str) -> str:
+    """Arkprefixet som arkets nyckel: skiftläge och mellanrum spelar ingen roll ('Rule ' → 'rule'), och arkets
+    namn exakt som det står i underlaget räknas som nyckeln ('Rick Rule' → 'rule'). Annars oförändrat (utan
+    mellanrum runt) — en okänd nyckel förblir okänd."""
+    s = _space(sheet).lower()
+    if s in cat.SHEETS:
+        return s
+    return next((k for k, sh in cat.SHEETS.items() if _space(sh.label).lower() == s), _space(sheet))
+
+
+def _split_key(k: str) -> tuple:
+    """('rule', 'unit_cost') ur 'Rick Rule: unit_cost' — arkprefixet som _sheet_prefix, sökvägen utan mellanrum runt."""
+    sheet, path = str(k).split(":", 1)
+    return _sheet_prefix(sheet), path.strip()
+
+
 def resolve(key: str, fields: dict, rows: Optional[dict] = None, own: Optional[set] = None) -> tuple:
     """(SheetField, '') för fältnyckeln, eller (None, skäl). Utan arkprefix ('unit_cost') räcker en entydig träff;
     extraktionens alias (AISC = unit_cost …) gäller bara där talet är detsamma (faktor 1 — inget räknas om).
+    Arkprefixet läses som _sheet_prefix: 'Rule: unit_cost' och 'Rick Rule:unit_cost' är 'rule:unit_cost'.
 
     Med routningen (rows = källraderna, own = kortets egna ark) prövas en nyckel utan prefix i tur och ordning mot
     kortets egna ark, arken bolaget finns i och sist alla — en tom mall för ett ark där bolaget saknas gör aldrig
@@ -170,7 +192,9 @@ def resolve(key: str, fields: dict, rows: Optional[dict] = None, own: Optional[s
     if k in fields:
         return fields[k], ""
     if ":" in k:
-        sheet, path = k.split(":", 1)
+        sheet, path = _split_key(k)
+        if f"{sheet}:{path}" in fields:
+            return fields[f"{sheet}:{path}"], ""
         here = {f.sheet for f in fields.values()}
         if sheet in cat.CONFIDENCE_SHEETS:                       # Durrett och Wolf Asymmetry delar lager
             for s in cat.CONFIDENCE_SHEETS:
@@ -241,7 +265,7 @@ def check(answers: list, exp, writable: Optional[set] = None, blocked: Optional[
             continue
         f, why = resolve(a.key, fields, rows, own)
         if f is None and ":" in str(a.key or "") and blocked:
-            sheet, path = str(a.key).strip().split(":", 1)
+            sheet, path = _split_key(str(a.key).strip())
             bsheet = "confidence" if sheet in cat.CONFIDENCE_SHEETS and "confidence" in blocked else sheet
             if bsheet in blocked and bsheet in cat.SHEETS and known_path(bsheet, path):
                 res.issues.append((a.line, a.key, blocked[bsheet]))   # t.ex. lagret gick inte att läsa: ladda om
@@ -370,7 +394,7 @@ def _sheet_of(key: str, fields: dict) -> Optional[str]:
     k = str(key or "").strip()
     if not k:
         return None
-    sheet = k.split(":", 1)[0] if ":" in k else None
+    sheet = _split_key(k)[0] if ":" in k else None
     if sheet is None:
         f, _why = resolve(k, fields)
         sheet = f.sheet if f is not None else None

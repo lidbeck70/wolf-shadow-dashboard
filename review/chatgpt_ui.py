@@ -552,6 +552,8 @@ def render_import(exp, targets: dict, k: str, reset: tuple = (), on_apply: Optio
     rest = im.split_issues(res.issues)[1] if others else list(res.issues)
     _other_boxes(others, answers, plan, stores, smap, k, here, source, set(targets or {}))
     st.caption(_summary(res, len(answers), sum(others.values()), rest))
+    for note in getattr(answers, "notes", None) or ():        # t.ex. ett kodblock som inte lästes — aldrig tyst
+        st.warning(note)
     _list(f"{_rows(len(rest))} kunde inte läsas in:", rest, warn=True)
     _list(f"{_rows(len(res.ignored))} hoppades över:", res.ignored, warn=False)
     if res.blank:
