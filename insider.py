@@ -358,6 +358,18 @@ def _rc():
         return None
 
 
+def _card_scope(key: str):
+    """Kortets 'Använd alla tal' (refresh_ui.card_scope) — knappen står där kortet anropar scope.anchor(). Utan
+    refresh_ui ett tomt block."""
+    try:
+        import refresh_ui
+        return refresh_ui.card_scope(key, anchor=False)
+    except Exception:                                   # pragma: no cover
+        import contextlib
+        import types
+        return contextlib.nullcontext(types.SimpleNamespace(anchor=lambda: None))
+
+
 # ── Automatisk skanning (insider_scan.py via GitHub Actions) ─────────────────
 # Fälten som kopieras in i arket — exakt arkets inmatningsfält plus ins_id
 # (så sifferuppdateringen slipper gissa tickern), inget mer.
@@ -668,9 +680,10 @@ def _scan_offer_rows(data: dict, sig: dict, cluster: dict, asof: str) -> None:
 
 
 def _cluster_offer_rows(data: dict, sig: dict, cluster: dict, asof: str, source: str = "Skanningen",
-                        prefix: str = "ins_scan", whose: str = "Skanningens") -> bool:
+                        prefix: str = "ins_scan", whose: str = "Skanningens", doubt: str = "") -> bool:
     """Ett förslag per klusterfält (scan_offers) ur skanningen eller nattjobbet (nightly_cluster). False när
-    klustret är nytt (köpen började efter Upptäckt) och inga förslag ges."""
+    klustret är nytt (köpen började efter Upptäckt) och inga förslag ges. doubt = skälet att hålla förslagen utanför
+    'Använd alla tal' (nattjobbets bolag heter något annat än raden — refresh_ui.matched_doubt)."""
     a = cluster.get("auto") or {}
     if same_cluster(sig, cluster) is False:
         st.caption(f"{whose} köp började {a.get('first_buy')}, efter att raden lades in "
@@ -692,7 +705,7 @@ def _cluster_offer_rows(data: dict, sig: dict, cluster: dict, asof: str, source:
         label, wkey, cast, unit, note = spec[field]
         _offer(sig, field, value, label, key=f"{prefix}_{sid}_{field}", source=source, asof=asof,
                widget_key=wkey, on_apply=lambda: _save(data), cast=cast,
-               fmt=_sv if field == "amount" else "{:g}", unit=unit, note=note)
+               fmt=_sv if field == "amount" else "{:g}", unit=unit, note=note, bulk="tal", doubt=doubt)
     if not offers:
         st.caption("Inga förslag — arket har samma eller högre tal.")
     held = held_back_avg(sig, cluster)
@@ -788,6 +801,16 @@ def _night_note(blob: dict, sig: dict) -> str:
         return ""
 
 
+def _night_doubt(sig: dict, note: str) -> str:
+    """Skälet att hålla nattjobbets klusterförslag utanför 'Använd alla tal' när note ('(matchat: …)') inte är tom —
+    samma regel som Börsdatas kurs på kortet (refresh_ui.matched_doubt). '' annars, och utan refresh_ui."""
+    try:
+        import refresh_ui
+        return refresh_ui.matched_doubt(sig, note)
+    except Exception:                                   # pragma: no cover
+        return ""
+
+
 def _nightly_cluster_rows(data: dict, sig: dict, s: dict, asof: str, note: str = "") -> None:
     """Nattjobbets kluster för en rad som skanningen inte har: fönstret, ett förslag per fält (samma offer() och
     regler som skanningens), köpen och förbehållet. Att rita skriver ingenting."""
@@ -806,7 +829,8 @@ def _nightly_cluster_rows(data: dict, sig: dict, s: dict, asof: str, note: str =
                 f"{escape(head).replace('$', '&#36;')}{note}</div>", unsafe_allow_html=True)
     if cl is None:
         return
-    _cluster_offer_rows(data, sig, cl, asof, source="Nattjobbet", prefix="ins_night", whose="Nattjobbets")
+    _cluster_offer_rows(data, sig, cl, asof, source="Nattjobbet", prefix="ins_night", whose="Nattjobbets",
+                        doubt=_night_doubt(sig, note))
     buys = _buys_text(s.get("cluster_buys") or [])
     st.caption(("Bara tilldelningsprogram räknas bort — gåvor och interna överföringar kan räknas med. "
                 + (f"Kolla köpen: {buys}" if buys else "")).replace("$", "\\$"))
@@ -923,8 +947,9 @@ def _signals(data: dict) -> None:
         cl = by_row.get(id(sig))
         # nattjobbets kluster bara för rader som skanningen inte har — de andra får skanningens förslag ovan
         night = nightly_row(blob, sig) if cl is None else {}
-        with st.expander(head, expanded=bool(foc)):
+        with st.expander(head, expanded=bool(foc)), _card_scope(f"ins_{sig['id']}") as scope:
             top = rc.slot() if rc else None
+            scope.anchor()                              # 'Använd alla tal' — ritas sist, här (grind och trigger aldrig)
             _signal_body(data, sig, r, c, n_offers=len(scan_offers(sig, cl)) if cl else 0, night=night,
                          night_asof=night_asof or str(night.get("asof") or ""),
                          night_note=_night_note(blob, sig) if night else "")

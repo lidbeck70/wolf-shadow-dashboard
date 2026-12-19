@@ -499,6 +499,7 @@ def _render_prefill(data: dict, company: CompanyInput, store: str = cs.STORE) ->
         if not props:
             st.caption("Inget nytt att hämta — ingen rad med samma ticker, eller allt är redan inläst.")
             return
+        _prefill_all(data, company, props, store)
         for key, point, already in props:
             a, b = st.columns([4, 1])
             if key == "maturity":
@@ -512,6 +513,44 @@ def _render_prefill(data: dict, company: CompanyInput, store: str = cs.STORE) ->
                               if already else ""), unsafe_allow_html=True)
             b.button("Använd", key=f"cf_pf_{company.ticker}_{key}", on_click=_apply_prefill,
                      args=(data, company, key, point, store))
+
+
+_PREFILL_IDENTITY = ("maturity", "commodity", "stage")      # identitet, inte fält — aldrig i 'Använd alla'
+
+
+def _prefill_all(data: dict, company: CompanyInput, props: list, store: str) -> None:
+    """'Använd alla (n)' överst i förslagen: popovern listar varje förslag med källa, och knappen i den skriver in exakt
+    de listade (args frysta när listan ritades), sparar i sessionen en gång — 💾 sparar som vanligt. Tas inte med:
+    Mognad (identitet) och förslag som ersätter ett värde du redan har; dem väljer du med deras egna Använd."""
+    take, skip = [], []
+    for key, point, already in props:
+        if key in _PREFILL_IDENTITY:
+            skip.append(f"Mognad: {cfg.MATURITY_LABEL.get(point, point)} (Tiggre: FS klar) — identitet, välj själv"
+                        if key == "maturity" else f"{key} — identitet, välj själv")
+        elif already:
+            label = cfg.FIELD_BY_KEY[key].label
+            skip.append(f"{describe(point, label)} — ersätter {_fmt(company.get(key).value)}, välj själv")
+        else:
+            take.append((key, point, describe(point, cfg.FIELD_BY_KEY[key].label)))
+    try:
+        import refresh_ui
+    except Exception:                                   # pragma: no cover
+        return
+    if len(take) < refresh_ui.BULK_MIN:                 # ett enda förslag har redan sitt Använd bredvid sig
+        return
+    refresh_ui.bulk_popover(f"Använd alla ({len(take)})", [t for _k, _p, t in take], f"cf_pfall_{company.ticker}",
+                            _apply_prefill_all, (data, company, tuple((k, p) for k, p, _t in take), store),
+                            f"Skriv in {len(take)} förslag", skipped=skip,
+                            notes=("Skrivs in i bolaget — inget sparas förrän du trycker 💾.",))
+
+
+def _apply_prefill_all(data: dict, company: CompanyInput, items: tuple, store: str) -> None:
+    """on_click för 'Använd alla': varje listat förslag in i bolaget (som _apply_prefill), sedan sessionen en gång."""
+    for key, point in items:
+        if key not in _PREFILL_IDENTITY:
+            company.set(key, point)
+    cs.put(data, company)
+    _save_to(store, data)
 
 
 def _apply_prefill(data: dict, company: CompanyInput, key: str, point, store: str) -> None:

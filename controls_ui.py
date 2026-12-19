@@ -172,10 +172,13 @@ def _crit(f, points: int) -> str:
     return t[:1].lower() + t[1:]
 
 
-def _ds_offer(row: dict, key: str, prefix: str, field: str, points, basis: str) -> None:
+def _ds_offer(row: dict, key: str, prefix: str, field: str, points, basis: str, matched: str = "",
+              needs=()) -> None:
     """Ett DS-förslag med Använd (refresh_ui.offer): '🤖 DS: Runway 12–24 mån → 1 riskpoäng — <underlaget>'.
     Underlaget (tal, källa, datum) står alltid med — ett klick sätter DS-poäng, och DS ≥ 6 låser köp
-    (ctl.ds_blocks_buy). Klicket skriver fältet och rullgardinen; att rita förslaget skriver ingenting."""
+    (ctl.ds_blocks_buy). Klicket skriver fältet och rullgardinen; att rita förslaget skriver ingenting. matched =
+    '(matchat: …)' när talet kommer ur en Börsdata-rad vars bolag heter något annat än raden — då följer förslaget
+    inte med i 'Använd alla poängförslag'; needs = kortets fält poängen räknades på (kassa och burn)."""
     f = next((x for x in ctl.DS_FIELDS if x.key == field), None)
     if f is None or points not in (0, 1, 2):
         return
@@ -185,7 +188,8 @@ def _ds_offer(row: dict, key: str, prefix: str, field: str, points, basis: str) 
         return
     refresh_ui.offer(row, field, points, f.label, key=f"ds_{prefix}_{key}_{field}", source="DS",
                      widget_key=f"{prefix}_{key}_{field}", cast=int, note=basis,
-                     fmt=lambda p, f=f: f"{_crit(f, p)} → {p} riskpoäng")
+                     fmt=lambda p, f=f: f"{_crit(f, p)} → {p} riskpoäng", bulk=refresh_ui.POANG,
+                     doubt=refresh_ui.matched_doubt(row, matched), needs=needs)
 
 
 def _pct_txt(g: float, limits: tuple = ()) -> str:
@@ -223,10 +227,11 @@ def _refresh_pct(sheet: str, row: dict, field: str, row_id=None):
 
 
 def render_ds(row: dict, key: str, runway_years=None,
-              prefix: str = "ds", sheet: str = "", runway_note: str = "") -> bool:
+              prefix: str = "ds", sheet: str = "", runway_note: str = "", runway_needs=()) -> bool:
     """Dilution Score. runway_years ger ett förslag på första fältet (runway_note säger varifrån talet kommer;
     math.inf = ingen förbränning); sheet gör att "Aktier 3 år" och "Historik" kan föreslås ur Börsdatas
-    aktiehistorik. Förslagen har Använd och visas bara för en obesvarad delfråga — inget fylls i när sidan ritas."""
+    aktiehistorik. Förslagen har Använd och visas bara för en obesvarad delfråga — inget fylls i när sidan ritas.
+    runway_needs = kortets fält runwayen räknades på (kassa, burn) — för 'Använd alla poängförslag'."""
     changed = False
     st.markdown(
         f"<b style='color:{TEXT};'>DS — Dilution Score</b> "
@@ -234,20 +239,22 @@ def render_ds(row: dict, key: str, runway_years=None,
         f"{ctl.DS_MAX}, <b>lägre är bättre</b>. Hur mycket av uppsidan späds "
         f"bort innan tesen hinner spela ut?</span>", unsafe_allow_html=True)
 
+    # '(matchat: …)' på aktieförslagen när nattjobbets bolag inte liknar radens namn (runwayen har den i
+    # runway_note ur sheet_runway) — som Börsdatas andra förslag på kortet.
+    mm = _match_txt(sheet, row, key) if sheet else ""
     suggestion = ctl.ds_runway_suggestion(runway_years)
     if suggestion is not None and row.get("ds_runway") is None:
         y = ctl._num(runway_years)
         basis = runway_note or ("ingen förbränning" if math.isinf(y) else f"runway {_runway_months(y)} mån")
-        _ds_offer(row, key, prefix, "ds_runway", suggestion, basis)
-    # '(matchat: …)' på aktieförslagen när nattjobbets bolag inte liknar radens namn (runwayen har den i
-    # runway_note ur sheet_runway) — som Börsdatas andra förslag på kortet.
-    mm = _match_txt(sheet, row, key) if sheet else ""
+        # runwayen ur sifferuppdateringen (sheet_runway) slutar med samma '(matchat: …)' — kortets egna tal gör inte det
+        _ds_offer(row, key, prefix, "ds_runway", suggestion, basis,
+                  matched=mm if mm and basis.endswith(mm) else "", needs=runway_needs)
     if sheet and row.get("ds_aktier_3ar") is None:
         sug = _refresh_pct(sheet, row, "shares_growth_3y_pct", row_id=key)
         if sug is not None:
             # gränserna i ctl.ds_shares_suggestion: < 10 → 0, ≤ 25 → 1, > 25 → 2
             _ds_offer(row, key, prefix, "ds_aktier_3ar", ctl.ds_shares_suggestion(sug[0]),
-                      _shares_basis(sug, _shares_year(sheet, row, key), 3, (10.0, 25.0), mm))
+                      _shares_basis(sug, _shares_year(sheet, row, key), 3, (10.0, 25.0), mm), matched=mm)
     if sheet and row.get("ds_historik") is None:
         sug5 = _refresh_pct(sheet, row, "shares_growth_5y_pct", row_id=key)
         if sug5 is not None:
@@ -256,7 +263,7 @@ def render_ds(row: dict, key: str, runway_years=None,
                       _shares_basis(sug5, _shares_year(sheet, row, key), 5,
                                     (jh.DILUTION_5Y_MIXED_PCT, jh.DILUTION_5Y_SERIAL_PCT), mm)
                       + f". Grova gränser på 5 år: +{jh.DILUTION_5Y_MIXED_PCT:g} % blandad, "
-                        f"över +{jh.DILUTION_5Y_SERIAL_PCT:g} % serieutspädare")
+                        f"över +{jh.DILUTION_5Y_SERIAL_PCT:g} % serieutspädare", matched=mm)
 
     changed |= _score_row(row, ctl.DS_FIELDS, prefix, key)
 
@@ -316,7 +323,8 @@ def _aqs_offers(row: dict, key: str, prefill: Optional[dict], prefix: str, strat
             continue
         refresh_ui.offer(row, k, v, f.label, key=f"aqs_{prefix}_{key}_{k}", source="Kortet",
                          widget_key=f"{prefix}_{key}_{k}", cast=int, note=notes.get(k, ""),
-                         fmt=lambda o, f=f: f"{o} ({(f.zero, f.one, f.two)[o]})" if o in (0, 1, 2) else str(o))
+                         fmt=lambda o, f=f: f"{o} ({(f.zero, f.one, f.two)[o]})" if o in (0, 1, 2) else str(o),
+                         bulk=refresh_ui.POANG)
 
 
 def _aqs_life_offer(row: dict, key: str, prefix: str, life_years) -> None:
@@ -335,7 +343,8 @@ def _aqs_life_offer(row: dict, key: str, prefix: str, life_years) -> None:
     refresh_ui.offer(row, f.key, pts, f.label, key=f"aqs_{prefix}_{key}_{f.key}", source="Kortet",
                      widget_key=f"{prefix}_{key}_{f.key}", cast=int,
                      note=f"ur Gruvlivslängd {yrs} år: reservernas livslängd (LOM), inte hela resursen",
-                     fmt=lambda o, f=f: f"{o} ({(f.zero, f.one, f.two)[o]})")
+                     fmt=lambda o, f=f: f"{o} ({(f.zero, f.one, f.two)[o]})", bulk=refresh_ui.POANG,
+                     needs=("mine_life",))          # kortets gruvlivslängd: hålls när 'Använd alla tal' byter den
 
 
 def render_aqs(row: dict, key: str, prefill: Optional[dict] = None,
@@ -424,7 +433,8 @@ def _card_nav_offer(row: dict, matrix: dict, sc: dict, s: str, key: str, prefix:
     except Exception:
         return
     refresh_ui.offer(sc, "nav_musd", nav, "NAV", key=f"xs_csm_{prefix}_{key}", widget_key=f"{prefix}_{key}_{s}_nav",
-                     on_apply=lambda: _attach_scenario(row, matrix, s, sc), text=crosssheet.csm_base_nav_text(nav))
+                     on_apply=lambda: _attach_scenario(row, matrix, s, sc), text=crosssheet.csm_base_nav_text(nav),
+                     bulk=refresh_ui.TAL, needs=((row, field),))   # räknat på kortets NAV: hålls om klicket byter den
 
 
 def render_csm(row: dict, key: str, kind: str = ctl.PRODUCER,

@@ -638,6 +638,7 @@ def _card(data: dict, cards: dict, entry: dict, expanded: bool = False, state: O
         top = st.container(key=f"sc_top_{entry['key']}")
         with top:
             place = rc.slot() if rc else None
+        bulk = st.empty()                               # 'Använd alla förslag (n)' — fylls när förslagen ritats
         changed = False
 
         # Vilken strategi beslutet gäller — styr proportionalitetsregeln.
@@ -681,8 +682,9 @@ def _card(data: dict, cards: dict, entry: dict, expanded: bool = False, state: O
                              value=card.get("trigger", ""),
                              key=f"sc_trig_{entry['key']}",
                              placeholder="Vad, och när?")
-        _valuation_hint(data, cards, entry, strategy, val)
-        _trigger_hint(data, cards, entry, strategy, trig)
+        offers = [o for o in (_valuation_hint(data, cards, entry, strategy, val),
+                              _trigger_hint(data, cards, entry, strategy, trig)) if o]
+        _all_hint(bulk, data, cards, entry, strategy, offers)
         w1, w2 = st.columns([3, 2], vertical_alignment="bottom")
         sell = w1.text_input("Vald säljregel", value=card.get("sell_rule", ""),
                              key=f"sc_sell_{entry['key']}",
@@ -1066,23 +1068,25 @@ def _use_valuation(data: dict, cards: dict, entry: dict, strategy: str, text: st
     _use_card(data, cards, entry, strategy, "valuation", text, f"sc_val_{entry['key']}")
 
 
-def _valuation_hint(data: dict, cards: dict, entry: dict, strategy: str, current: str) -> None:
+def _valuation_hint(data: dict, cards: dict, entry: dict, strategy: str, current: str) -> Optional[tuple]:
     """Förslaget under Värdering: räknat ur arket strategin hör till, visas av sig självt med arkets namn — skrivs in
-    först med 'Använd' (att öppna sidan skriver ingenting). Döljs när rutan redan har exakt den texten."""
+    först med 'Använd' (att öppna sidan skriver ingenting). Döljs när rutan redan har exakt den texten. Ger det ritade
+    förslaget (fält, värde, rutans nyckel, källrad) till kortets 'Använd alla förslag', annars None."""
     if strategy not in VALUATION_SOURCE:
-        return
+        return None
     try:
         metrics = _durrett_metrics(entry.get("ticker")) if strategy == DURRETT_SHEET_STRATEGY else None
         text = valuation_suggestion(entry, strategy, _valuation_ref(entry, strategy), metrics)
     except Exception:
-        return
+        return None
     if not text or (current or "").strip() == text:
-        return
+        return None
     a, b = st.columns([3, 1], vertical_alignment="center")
     shown = text.replace("$", "\\$")                   # två '$' på en rad blir annars en formel i Markdown
     a.caption(f"🤖 Ur {VALUATION_SOURCE[strategy]}: {shown} — förslag, inte inskrivet.")
     b.button("Använd", key=f"sc_useval_{entry['key']}", on_click=_use_valuation,
              args=(data, cards, entry, strategy, text))
+    return "valuation", text, f"sc_val_{entry['key']}", f"Värdering — 🤖 Ur {VALUATION_SOURCE[strategy]}: {text}"
 
 
 def _use_position(data: dict, cards: dict, entry: dict, strategy: str, value: float) -> None:
@@ -1410,21 +1414,56 @@ def next_catalyst(entry: Optional[dict], strategy: str, today: Optional[date] = 
     return best[2], best[3]
 
 
-def _trigger_hint(data: dict, cards: dict, entry: dict, strategy: str, current: str) -> None:
+def _trigger_hint(data: dict, cards: dict, entry: dict, strategy: str, current: str) -> Optional[tuple]:
     """Förslaget under Trigger / katalysator: nästa väntande katalysator ur arket — skrivs in först med 'Använd'.
-    Döljs när rutan redan har exakt den texten."""
+    Döljs när rutan redan har exakt den texten. Ger det ritade förslaget till 'Använd alla förslag', annars None."""
     try:
         hit = next_catalyst(entry, strategy)
     except Exception:
-        return
+        return None
     if not hit or (current or "").strip() == hit[1]:
-        return
+        return None
     source, text = hit
     a, b = st.columns([3, 1], vertical_alignment="center")
     shown = f"🤖 Ur {source}: {text}".replace("$", "\\$")
     a.caption(f"{shown} — nästa väntande katalysator, förslag, inte inskrivet.")
     b.button("Använd", key=f"sc_usetrig_{entry['key']}", on_click=_use_card,
              args=(data, cards, entry, strategy, "trigger", text, f"sc_trig_{entry['key']}"))
+    return "trigger", text, f"sc_trig_{entry['key']}", f"Trigger — 🤖 Ur {source}: {text}"
+
+
+# Fälten 'Använd alla förslag' får skriva: värderingen och triggertexten. Aldrig positionen (sc_userule_ har sin egen
+# Använd) eller en grind — dem väljer du själv. Strategin som står vald följer med via _use_card, som i ett enskilt
+# Använd (förslaget gällde den).
+ALL_HINT_FIELDS = ("valuation", "trigger")
+
+
+def _all_hint(place, data: dict, cards: dict, entry: dict, strategy: str, offers: list) -> None:
+    """'Använd alla förslag (n)' överst i kortet (refresh_ui.bulk_popover): popovern listar förslagen med källa, och
+    knappen i den skriver in exakt dem (args frysta) via _use_card. Att rita eller öppna skriver ingenting."""
+    take = tuple((f, v, k) for f, v, k, _t in offers if f in ALL_HINT_FIELDS)
+    try:
+        import refresh_ui
+        if len(take) < refresh_ui.BULK_MIN:             # ett enda förslag har redan sitt Använd bredvid sig
+            return
+        refresh_ui.bulk_popover(f"Använd alla förslag ({len(take)})", [t for f, _v, _k, t in offers
+                                                                       if f in ALL_HINT_FIELDS],
+                                f"sc_all_{entry['key']}", _use_card_all, (data, cards, entry, strategy, take),
+                                f"Skriv in {len(take)} förslag",
+                                notes=("Skrivs in i kortet — inget sparas förrän du trycker 💾.",
+                                       "Tas aldrig med: positionen och köpgrindens kryss — dem väljer du själv. "
+                                       "Strategin som står vald följer med, som i Använd."),
+                                container=place.container())
+    except Exception:                                   # pragma: no cover — knappen får aldrig fälla kortet
+        pass
+
+
+def _use_card_all(data: dict, cards: dict, entry: dict, strategy: str, items: tuple) -> None:
+    """on_click för 'Använd alla förslag': varje listat förslag in i kortet med _use_card — bara värdering och
+    trigger."""
+    for field, value, widget_key in items:
+        if field in ALL_HINT_FIELDS:
+            _use_card(data, cards, entry, strategy, field, value, widget_key)
 
 
 def _chatgpt(entry: dict, card: dict, data: Optional[dict] = None) -> None:
