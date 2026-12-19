@@ -608,12 +608,14 @@ def _offer(row: dict, field: str, value, text: str, key: str, widget_key: str, o
 def _fetch_button(cand: dict, container) -> None:
     """'Hämta nu' under Börsvärde (refresh_ui.fetch_button): kandidatens rad ur Börsdata nu (Yahoo som reserv) blir
     kortets förslag — börsvärde, kassa och burn till DS-runwayn, aktieantalen till DS 'Aktier 3 år'; kursen står i
-    raden under knappen. Bara i sessionen; Använd skriver, 💾 sparar."""
+    raden under knappen. Bara i sessionen; Använd skriver, 💾 sparar. Samma hämtning ger bolagets kort i de andra arken
+    förslagen (refresh_ui.fetch_company)."""
     try:
         import refresh_ui
     except Exception:                                   # pragma: no cover
         return
-    refresh_ui.fetch_button("tiggre", cand, key=f"tg_live_{cand['id']}", container=container)
+    refresh_ui.fetch_button("tiggre", cand, key=f"tg_live_{cand['id']}", container=container,
+                            refs=lambda: refresh_ui.company_refs("tiggre", cand))
 
 
 def _registry_identity(ticker: str, name: str) -> dict:

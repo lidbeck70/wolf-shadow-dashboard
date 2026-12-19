@@ -16,6 +16,11 @@ sessionen under radens nyckel ('producers:<id>', 'tiggre:<id>',
 'confidence:<TICKER>') och current_blob() lägger den över nattens blob — så
 läser kortets förslag den först. Bara i sessionen: inget skrivs till Gisten
 eller repot, och raden i arket ändras bara med Använd (💾 sparar).
+
+fetch_company: EN hämtning för bolaget läggs i sessionen under alla dess rader
+(Rick Rule, Royalty C, Poängmodellen, Tiggre, Durrett/Wolf Asymmetry) — bara
+rader med samma ins_id, eller utan ins_id och på samma notering. Raden under
+knappen säger vilka ark det gällde och vilka som hoppades över.
 """
 from __future__ import annotations
 
@@ -23,7 +28,7 @@ import html
 import re
 import unicodedata
 from difflib import SequenceMatcher
-from typing import Callable, Optional
+from typing import Callable, NamedTuple, Optional
 
 import streamlit as st
 
@@ -148,10 +153,15 @@ def load_refresh() -> dict:
 # ── 'Hämta nu': raden du hämtat, bara i sessionen ───────────────────────────
 LIVE_KEY = "rf_live_rows"          # session: {'producers:<id>': rad} — aldrig till Gisten eller repot
 MSG_KEY = "rf_live_msg"            # session: {'producers:<id>': varför senaste 'Hämta nu' inte gav någon rad}
+REACH_KEY = "rf_live_reach"        # session: {'producers:<id>': vilka ark senaste 'Hämta nu' på kortet nådde}
 _COMMODITY_FIELDS = ("commodity_price", "commodity_unit", "commodity_asof", "commodity_ticker")
+# Fält som bara nattjobbet bygger (Royalty C:s EV/EBITDA-median ur KPI-historiken): en hämtad rad utan dem döljer
+# inte nattens värde
+_NIGHT_ONLY = ("ev_ebitda_median",)
 FETCH_HELP = ("Hämtar bolagets tal nu, utan att vänta på nattens körning: Börsdata först, Yahoo om Börsdata inte "
               "känner tickern. Varje klick drar Börsdata-kvot. Utan ins_id kan fel bolag matchas — kontrollera "
-              "namnet som visas. Talen blir förslag med Använd; inget sparas förrän du trycker 💾.")
+              "namnet som visas. Bolagets kort i dina andra ark får samma tal som förslag. Talen blir förslag med "
+              "Använd; inget sparas förrän du trycker 💾.")
 
 
 def _session_dict(key: str) -> dict:
@@ -198,18 +208,40 @@ def is_live(ref: str) -> bool:
 
 def put_live(ref: str, row: dict) -> None:
     """Lägg en hämtad rad i sessionen under radens nyckel. Ersätter en tidigare hämtning av samma rad och tar bort
-    ett gammalt 'hittade inget' för raden."""
+    ett gammalt 'hittade inget' för raden — och en gammal rad om vilka ark en tidigare hämtning nådde (en senare
+    'Hämta EV nu' på kortet nådde bara kortet)."""
     rows = dict(live_rows())
     rows[ref] = dict(row)
     st.session_state[LIVE_KEY] = rows
     _set_msg(ref, "")
+    reach = _session_dict(REACH_KEY)
+    if ref in reach:
+        st.session_state[REACH_KEY] = {k: v for k, v in reach.items() if k != ref}
+
+
+def _same_company(night: dict, live: dict) -> bool:
+    """Gäller nattens rad och den hämtade samma bolag? Nej när båda har ins_id och de skiljer sig, eller — utan
+    ins_id på båda — när båda har en ticker och de skiljer sig (kortets ticker har bytts sedan natten)."""
+    a, b = _int_id(night.get("ins_id")), _int_id(live.get("ins_id"))
+    if a is not None and b is not None:
+        return a == b
+    x, y = (str(r.get("ticker") or "").strip().upper() for r in (night, live))
+    return not (x and y and x != y)
+
+
+def _kept_night(s: dict, field: str) -> bool:
+    """Är fältet nattens tal under en hämtad rad (with_live bar med det, med nattens datum i <fält>_asof)?"""
+    return field in _NIGHT_ONLY and f"{field}_asof" in (s or {})
 
 
 def with_live(blob, live: Optional[dict]):
     """Nattens blob med de hämtade raderna ovanpå: en hämtad rad ersätter nattens rad för samma nyckel — utom när
     nattens rad är nyare (en körning efter hämtningen, i en session som stått öppen). Nattens råvarupris
     (commodity_*) följer med när hämtningen inte fick något eget — det har sitt eget datum och gäller bara medan
-    kortets råvara är densamma (commodity_prices.night_fits). Bloben som den är utan hämtade rader."""
+    kortets råvara är densamma (commodity_prices.night_fits). Likaså fälten bara natten bygger (_NIGHT_ONLY: Royalty
+    C:s EV/EBITDA-median) när den hämtade raden saknar dem och gäller samma bolag (_same_company) — med nattens
+    datum i <fält>_asof, så att förslaget visar nattens datum och inte '(hämtat nu)'. Bloben som den är utan hämtade
+    rader."""
     if not live:
         return blob
     night = (blob or {}).get("rows") or {}
@@ -221,6 +253,10 @@ def with_live(blob, live: Optional[dict]):
         merged = dict(r)
         if merged.get("commodity_price") is None and n.get("commodity_price") is not None:
             merged.update({k: n[k] for k in _COMMODITY_FIELDS if k in n})
+        for k in _NIGHT_ONLY:
+            if merged.get(k) is None and n.get(k) is not None and _same_company(n, r):
+                merged[k] = n[k]
+                merged[f"{k}_asof"] = str(n.get("asof") or "")[:10]     # nattens tal, nattens datum
         rows[ref] = merged
     return {**(blob or {}), "rows": rows}
 
@@ -388,21 +424,365 @@ def _fetch_click(sheet: str, row: dict, row_id, commodity: Optional[str]) -> Non
         _set_msg(f"{sheet}:{row_id or row.get('id')}", why)
 
 
+# ── En hämtning, förslag i alla ark bolaget finns i ─────────────────────────
+# Arken (review.catalog) som en hämtning når. Insider är inte med: kortet läser bara kursen ur överlagringen, och
+# klustret, grinden och triggern läser nattens blob.
+REACH_SHEETS = ("rule", "royalty", "sprott", "durrett", "tiggre", "confidence")
+# Lagren de arken bor i, med den gamla Gist-filen som sidorna själva laddar dem med (producers/scoring/tiggre._load)
+_REACH_STORES = (("producers", "producers_data.json"), ("scoring", "scoring_data.json"),
+                 ("tiggre", "tiggre_data.json"), ("confidence", None))
+
+
+class Fetched(NamedTuple):
+    """Svaret från fetch_company."""
+    row: Optional[dict]          # fetch_row:s rad (Börsdata) eller Yahoo-reservens; None när inget hämtades
+    why: str                     # varför Börsdata inte gav någon rad (som fetch_live) — tom när den gjorde det
+    rows: dict                   # {radnyckel: raden i arkets form} som lades i sessionen
+    applied: list                # refs som fick raden
+    skipped: list                # [(ref, skäl)] — rader som kanske är bolaget men inte fick raden
+    unread: tuple = ()           # arken vars lager inte gick att läsa i sessionen — där letade hämtningen inte
+
+
+def _int_id(v) -> Optional[int]:
+    """ins_id som heltal, eller None (saknas, tomt, kryss eller inte ett tal) — som sheets_refresh.resolve."""
+    if v is None or v == "" or isinstance(v, bool):
+        return None
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _sheet_label(key: str) -> str:
+    """Arkets namn i raden under knappen. Durrett 10-steg och Wolf Asymmetry delar raden (confidence:<TICKER>)."""
+    from review import catalog as cat
+    if key == "confidence":
+        return f"{cat.SHEETS['confidence'].label} och {cat.SHEETS['asymmetry'].label}"
+    return cat.SHEETS[key].label
+
+
+def _ref(key: str, row) -> Optional[dict]:
+    """Arkradens ref i sifferuppdateringens form (sheets_refresh.collect_rows) med arkets namn: {sheet, bucket, key,
+    ticker, ins_id, row, label}. Durrett/Wolf Asymmetry-raden har tickern som id. None utan ticker eller id."""
+    from review import catalog as cat
+    s = cat.SHEETS[key]
+    r = row if isinstance(row, dict) else {}
+    t = str(r.get("ticker") or "").strip().upper()
+    rid = (r.get("id") or t) if key in cat.CONFIDENCE_SHEETS else r.get("id")
+    if not t or not rid:
+        return None
+    return {"sheet": s.refresh, "bucket": s.bucket, "key": f"{s.refresh}:{rid}", "ticker": t,
+            "ins_id": r.get("ins_id"), "row": r, "label": _sheet_label(key)}
+
+
+def _reach_stores() -> dict:
+    """Lagren arken bor i, ur sessionen — ett lager som inte lästs i sessionen läses nu, som sidan själv läser det
+    (storage.session_load). Anropas bara på klicket. None för ett lager som inte gick att läsa."""
+    import copy
+
+    import review_link
+    import storage
+    from confidence import store as cs
+    out: dict = {}
+    for name, legacy in _REACH_STORES:
+        default = cs.default() if name == cs.STORE else copy.deepcopy(review_link.STORE_DEFAULTS[name])
+        try:
+            out[name] = storage.session_load(name, default, legacy_file=legacy)
+        except Exception:
+            out[name] = None
+    return out
+
+
+def _sheet_rows(key: str, stores: dict) -> list:
+    """Arkets rader i lagret (Durrett/Wolf Asymmetry: bolagen, med tickern som id). Tom lista vid fel."""
+    from review import catalog as cat
+    s = cat.SHEETS[key]
+    data = (stores or {}).get(s.store)
+    if not isinstance(data, dict):
+        return []
+    rows = data.get(s.bucket)
+    if isinstance(rows, dict):
+        return [dict(v, id=k) for k, v in rows.items() if isinstance(v, dict)]
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def company_refs(sheet: str, row: dict, stores: Optional[dict] = None) -> list:
+    """Bolagets rader i arken en hämtning når (REACH_SHEETS): kortets egen rad först (sheet = arkets nyckel i
+    review.catalog: 'rule', 'royalty', 'sprott', 'durrett', 'tiggre', 'confidence'), sedan raderna i arken som KAN vara
+    samma bolag — samma ins_id, samma ticker eller samma arkformer (importer.same_company). Vilka som får raden avgör
+    fetch_company (samma ins_id, eller samma notering). stores = {lagernamn: data}; utan läses lagren ur sessionen
+    (bara på klicket). Bara läsning. Tom lista när kortets rad saknar ticker."""
+    try:
+        own = _ref(sheet, row)
+    except Exception:
+        return []
+    if own is None:
+        return []
+    out = [own]
+    try:
+        from review import importer as im
+        if stores is None:
+            stores = _reach_stores()
+        t, oid = own["ticker"], _int_id(own["ins_id"])
+        for key in REACH_SHEETS:
+            for r in _sheet_rows(key, stores):
+                ref = _ref(key, r)
+                if ref is None or ref["key"] == own["key"]:
+                    continue
+                rid = _int_id(ref["ins_id"])
+                if (oid is not None and rid == oid) or ref["ticker"] == t or im.same_company(ref["ticker"], t):
+                    out.append(ref)
+    except Exception:                                   # ett trasigt lager får aldrig fälla kortets egen hämtning
+        return [own]
+    return out
+
+
+def registry_map() -> Optional[dict]:
+    """Registrets tickerkarta (chatgpt_ui.registry_sheet_map — bara ur ett helt läst register), eller None."""
+    try:
+        from review import chatgpt_ui
+        return chatgpt_ui.registry_sheet_map()
+    except Exception:
+        return None
+
+
+def _why_not(ref: dict, t: str, iid: Optional[int], smap: Callable, bd_id: Optional[Callable] = None) -> str:
+    """Tom sträng när raden får den hämtade raden, annars varför inte. Med ins_id: bara samma id som hämtningens. Utan:
+    samma ticker, eller samma notering (review.routing.same_listing — med registrets karta, smap() läser den först
+    när den behövs). bd_id = när hämtningen följde kortets ins_id: tickern → Börsdatas id (sheets_refresh.resolve,
+    som natten löser raden) — en rad utan ins_id får då talen bara om dess ticker leder till samma bolag."""
+    rid = _int_id(ref.get("ins_id"))
+    if rid is not None:
+        if iid is not None and rid == iid:
+            return ""
+        if iid is None:
+            return f"raden har Börsdata-id {rid}, men talen kom inte ur Börsdata"
+        return f"raden pekar på ins_id {rid}, hämtningen på {iid} — ett annat bolag"
+    rt_ = str(ref.get("ticker") or "").strip().upper()
+    same = rt_ == t
+    if not same:
+        try:
+            from review import routing
+            same = routing.same_listing(rt_, t, smap())
+        except Exception:
+            same = False
+    if not same:
+        return f"raden står på '{rt_}', som kan vara ett annat bolag"
+    if bd_id is not None:
+        other = bd_id(rt_)
+        if other != iid:
+            return ("raden saknar ins_id, och " + (f"'{rt_}' är ins_id {other} i Börsdata" if other is not None else
+                                                   f"Börsdata hittar inte '{rt_}'")
+                    + f" — hämtningen följde kortets ins_id {iid}")
+    return ""
+
+
+def _unread_sheets() -> tuple:
+    """Arken vars lager inte gick att läsa i sessionen (storage.load_failed): där kunde hämtningen inte leta efter
+    bolaget. Läser bara sessionen."""
+    try:
+        import storage
+        from review import catalog as cat
+        failed = {name for name, _legacy in _REACH_STORES if storage.load_failed(name)}
+        return tuple(dict.fromkeys(_sheet_label(k) for k in REACH_SHEETS if cat.SHEETS[k].store in failed))
+    except Exception:
+        return ()
+
+
+def _spot_fields(name: str) -> dict:
+    """Dagens terminspris för råvaran som radens commodity_*-fält (commodity_prices.spot), eller tom dict."""
+    try:
+        import commodity_prices
+        sp = commodity_prices.spot(name)
+    except Exception:
+        sp = None
+    if not sp:
+        return {}
+    return {"commodity_price": sp["price"], "commodity_unit": sp["unit"], "commodity_asof": sp["asof"],
+            "commodity_ticker": sp.get("ticker")}
+
+
+def fetch_company(ticker: str, ins_id, refs, api=None, info_getter=None, yahoo: bool = True,
+                  sheet_map=None) -> Fetched:
+    """'Hämta nu' för ett bolag i alla ark det finns i: EN Börsdata-hämtning (borsdata_row) — eller Yahoo-reservens rad
+    när Börsdata svarade men inte känner tickern, samma regel som fetch_live — och raden i nattens form för varje ark
+    (sheets_refresh.as_sheet_row) i sessionen (put_live) under de refs som är samma bolag: samma ins_id som
+    hämtningen, eller utan ins_id och samma notering (review.routing.same_listing). En rad som pekar på ett annat
+    ins_id hoppas över och står i skipped. Följde hämtningen kortets ins_id får en rad utan ins_id talen bara när
+    dess ticker leder till samma bolag i Börsdata (sheets_refresh.resolve, som natten). Royalty C-raderna får nattens
+    EV/EBITDA-median (sheets_refresh.ev_ebitda_median, ett anrop); rader med råvara (sheets_refresh.commodity_name)
+    dagens terminspris för sin egen råvara (ett anrop per termin). Ingenting skrivs i arken.
+
+    refs = lista (company_refs) eller en funktion som ger den — anropas först efter en lyckad hämtning, så att ett
+    Börsdata-fel inte läser några lager; då står arken vars lager inte gick att läsa i unread. sheet_map =
+    registrets karta, eller en funktion som ger den (läses bara när en rad utan ins_id står på en annan form än
+    tickern)."""
+    import sheets_refresh as sr
+    t = str(ticker or "").strip().upper()
+    if not t:
+        return Fetched(None, "Raden saknar ticker.", {}, [], [])
+    if api is None:
+        try:
+            from borsdata_api import BorsdataAPI
+            api = BorsdataAPI()
+        except Exception as exc:
+            return Fetched(None, f"Börsdata svarade inte: {bd_error(exc)}", {}, [], [])
+    got, err = borsdata_row(t, ins_id, api)
+    if err:
+        return Fetched(None, err, {}, [], [])
+    why = "" if got is not None else f"Börsdata känner inte {t}."
+    if got is None and yahoo:
+        try:
+            from asymmetry import fetch as af
+            got = af.yahoo_row(t, info_getter)
+        except Exception:
+            got = None
+        if got is None:
+            return Fetched(None, why + f" Yahoo har inte heller {t} — vänta på nattens körning eller skriv talen "
+                                       "själv.", {}, [], [])
+    if got is None:
+        return Fetched(None, why, {}, [], [])
+    try:
+        found = list((refs() if callable(refs) else refs) or [])
+    except Exception:
+        found = []
+    unread = _unread_sheets() if callable(refs) else ()
+    iid = _int_id(got.get("ins_id"))
+    box: list = []
+
+    def smap():
+        if not box:
+            try:
+                box.append(sheet_map() if callable(sheet_map) else sheet_map)
+            except Exception:
+                box.append(None)
+        return box[0]
+
+    resolved: dict = {}
+
+    def bd_id(form: str) -> Optional[int]:
+        """Börsdatas id för en ticker utan ins_id, som natten löser den — instrumentlistan är redan laddad."""
+        if form not in resolved:
+            try:
+                resolved[form] = _int_id(sr.resolve(api, form))
+            except Exception:
+                resolved[form] = None
+        return resolved[form]
+
+    pinned = iid is not None and _int_id(ins_id) is not None      # hämtningen följde kortets ins_id
+    applied, skipped, rows = [], [], {}
+    median: list = []                                   # Royalty-medianen, hämtad en gång
+    spots: dict = {}
+    for ref in found:
+        no = _why_not(ref, t, iid, smap, bd_id if pinned else None)
+        if no:
+            skipped.append((ref, no))
+            continue
+        out = sr.as_sheet_row(got, ref["sheet"])
+        out["ticker"] = ref["ticker"]                   # som nattens rad: radens egen form
+        if (ref["sheet"], ref["bucket"]) == ("producers", "royalty") and iid is not None:
+            if not median:
+                median.append(sr.ev_ebitda_median(api, iid))
+            out["ev_ebitda_median"] = median[0]
+        name = sr.commodity_name(ref)
+        if name:
+            try:                                        # 'Guld' och Durretts 'guld' delar terminen GC=F
+                import commodity_prices
+                fut = commodity_prices.ticker_for(name) or name
+            except Exception:
+                fut = name
+            if fut not in spots:
+                spots[fut] = _spot_fields(name)
+            out.update(spots[fut])
+        put_live(ref["key"], out)
+        rows[ref["key"]] = out
+        applied.append(ref)
+    return Fetched(got, why, rows, applied, skipped, unread)
+
+
+def own_row(f: Fetched, own: str, sheet: str, commodity: Optional[str] = None) -> Optional[dict]:
+    """Kortets egen rad ur hämtningen. Kom den inte med bland refs (katalogen eller lagren gick inte att läsa) läggs
+    den ändå i sessionen, som fetch_live hade lagt den: hämtningen i arkets form med dagens terminspris för
+    commodity — så får kortet alltid sina tal. None när inget hämtades eller raden hoppades över."""
+    if f.row is None or any(r.get("key") == own for r, _no in f.skipped):
+        return None
+    if own in f.rows:
+        return f.rows[own]
+    import sheets_refresh as sr
+    out = sr.as_sheet_row(f.row, sheet)
+    if commodity:
+        out.update(_spot_fields(commodity))
+    put_live(own, out)
+    return out
+
+
+def reach_text(f: Fetched, own: str) -> str:
+    """'Hämtat för 3 ark: Rick Rule, Royalty C, Tiggre-arket.' när fler ark än kortets eget fick raden, varje ark
+    som hoppades över med skälet och arken vars lager inte gick att läsa. Tom sträng när bara kortets rad berördes."""
+    labels = list(dict.fromkeys(r["label"] for r in f.applied))
+    parts = []
+    if any(r["key"] != own for r in f.applied):
+        parts.append(f"Hämtat för {len(labels)} ark: {', '.join(labels)}.")
+    for ref, no in f.skipped:
+        parts.append(f"Hoppade över {ref['label']}: {no}.")
+    if f.unread:
+        parts.append(f"Kunde inte läsa {', '.join(f.unread)} — inte kontrollerat.")
+    return " ".join(parts)
+
+
+def set_reach(own: str, f: Fetched) -> None:
+    """Kortets rad om vilka ark hämtningen nådde (reach_text) under radens nyckel. De andra radernas gamla rader tas
+    bort — de har nu en hämtning från ett annat kort."""
+    others = {r["key"] for r in f.applied if r["key"] != own}
+    reach = {k: v for k, v in _session_dict(REACH_KEY).items() if k not in others and k != own}
+    text = reach_text(f, own)
+    if text:
+        reach[own] = text
+    if reach != _session_dict(REACH_KEY):
+        st.session_state[REACH_KEY] = reach
+
+
+def reach_note(ref: str) -> str:
+    """Raden om vilka ark senaste 'Hämta nu' på kortet nådde, eller tom sträng."""
+    return str(_session_dict(REACH_KEY).get(ref) or "")
+
+
+def _company_click(sheet: str, row: dict, row_id, refs, commodity: Optional[str] = None) -> None:
+    """on_click för 'Hämta nu' med refs: en hämtning för bolaget (fetch_company) till kortets rad och bolagets rader i
+    de andra arken. Kortets egen rad får talen även när refs inte gick att läsa (own_row, som fetch_live med
+    commodity). Under knappen: vilka ark det gällde, eller varför inget hittades."""
+    own = f"{sheet}:{row_id or row.get('id')}"
+    f = fetch_company((row or {}).get("ticker"), (row or {}).get("ins_id"), refs, sheet_map=registry_map)
+    if f.row is None:
+        _set_msg(own, f.why)
+        return
+    if own_row(f, own, sheet, commodity) is None:       # bara om kortets egen rad hoppades över
+        _set_msg(own, ("Talen lades inte på den här raden. " + reach_text(f, own)).strip())
+    set_reach(own, f)
+
+
 def fetch_button(sheet: str, row: dict, key: str, row_id=None, commodity: Optional[str] = None,
-                 container=None) -> None:
+                 container=None, refs=None) -> None:
     """'Hämta nu' med raden om vad som hämtades (fetched_line) eller varför inget hittades. Att rita hämtar ingenting —
     bara klicket (on_click), och det skriver bara sessionens överlagring, aldrig raden i arket. container = där
     knappen ritas (Tiggre: under Börsvärde; raden står då under kolumnerna); utan den står knapp och rad bredvid
-    varandra."""
+    varandra. refs = bolagets rader i arken (company_refs, eller en funktion som ger dem — läses på klicket): då går
+    hämtningen till alla (fetch_company) och raden säger vilka ark det gällde. Utan refs: bara kortets rad, som
+    förut."""
     if container is None:
         container, note = st.columns([1, 3], vertical_alignment="center")
     else:
         note = st
-    container.button("Hämta nu", key=key, on_click=_fetch_click, args=(sheet, row, row_id, commodity),
-                     help=FETCH_HELP)
+    if refs is None:
+        on_click, args = _fetch_click, (sheet, row, row_id, commodity)
+    else:
+        on_click, args = _company_click, (sheet, row, row_id, refs, commodity)
+    container.button("Hämta nu", key=key, on_click=on_click, args=args, help=FETCH_HELP)
     ref = f"{sheet}:{row_id or row.get('id')}"
     msg = _session_dict(MSG_KEY).get(ref)
     text = msg or (fetched_line(live_rows().get(ref), row) if is_live(ref) else "")
+    if text and not msg and reach_note(ref):
+        text += " " + reach_note(ref)
     if text:
         note.caption(text.replace("$", "\\$"))
 
@@ -413,13 +793,15 @@ def suggestion(blob: dict, sheet: str, row: dict, source_field: str,
 
     row_id när raden som skrivs är en underdict (Lukacs FV ligger i
     row["fv"]) — nyckeln är fortfarande arkets rad. unit_field pekar på ett
-    enhetsfält i bloben (commodity_unit) i stället för valutan."""
+    enhetsfält i bloben (commodity_unit) i stället för valutan. Nattens tal
+    under en hämtad rad (with_live: Royalty C:s median) har nattens datum."""
     s = ((blob or {}).get("rows") or {}).get(f"{sheet}:{row_id or row.get('id')}")
     if not s or s.get(source_field) is None:
         return None
     try:
         unit = s.get(unit_field) if unit_field else s.get("currency")
-        return float(s[source_field]), str(s.get("asof") or "")[:10], unit or ""
+        asof = s.get(f"{source_field}_asof") if _kept_night(s, source_field) else s.get("asof")
+        return float(s[source_field]), str(asof or "")[:10], unit or ""
     except (TypeError, ValueError):
         return None
 
@@ -582,8 +964,10 @@ def suggest(sheet: str, row: dict, field: str, source_field: str, label: str,
         pass
     unit = f" {ccy}" if with_currency and ccy else ""
     ref = f"{sheet}:{row_id or row.get('id')}"
-    src = html.escape(source_name(((blob or {}).get("rows") or {}).get(ref)))
-    now = " (hämtat nu)" if is_live(ref) else ""
+    srow = ((blob or {}).get("rows") or {}).get(ref)
+    kept = _kept_night(srow, source_field)          # nattens tal under en hämtad rad: nattens källa, inte 'nu'
+    src = "Börsdata" if kept else html.escape(source_name(srow))
+    now = " (hämtat nu)" if is_live(ref) and not kept else ""
     c1, c2 = st.columns([3, 1])
     c1.markdown(f"<span style='color:{DIM};font-size:0.78rem;'>🤖 {src} {asof}{now}: "
                 f"{label} {fmt.format(val)}{unit}{matched_note(blob, sheet, row, row_id)}</span>",

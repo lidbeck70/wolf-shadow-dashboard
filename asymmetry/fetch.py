@@ -158,21 +158,34 @@ def fetch_now(company: CompanyInput, api=None, info_getter=None) -> tuple:
                           + (f" (kurs {row['price']:g} {row['currency']})" if row.get("price") is not None else ""))
 
 
-def fetch_to_session(company: CompanyInput, api=None, info_getter=None) -> tuple:
-    """'Hämta nu' på Wolf Asymmetry- och Durrett-arket: samma väg som de andra arkens knapp (refresh_ui.fetch_live) —
-    Börsdata först, Yahoo bara när Börsdata svarade men inte känner tickern — och raden in i sessionens överlagring
-    under confidence:<TICKER>, som båda arkens förslag läser före nattens blob. Svarar Börsdata inte (kvoten, nätet,
-    nyckeln) provas inte Yahoo, inte heller med ins_id: nattens rad och en tidigare hämtning står kvar. Ingenting
-    skrivs i bolaget; det gör Använd. (True, meddelande) när en rad hämtades, annars (False, varför)."""
+def fetch_to_session(company: CompanyInput, api=None, info_getter=None, refs=None) -> tuple:
+    """'Hämta nu' på Wolf Asymmetry- och Durrett-arket: samma väg som de andra arkens knapp (refresh_ui.fetch_company)
+    — Börsdata först, Yahoo bara när Börsdata svarade men inte känner tickern — och raden in i sessionens överlagring
+    under confidence:<TICKER>, som båda arkens förslag läser före nattens blob, och under bolagets rader i de andra
+    arken (samma ins_id, eller samma notering). refs = bolagets rader (refresh_ui.company_refs); utan läses de ur
+    sessionens lager efter en lyckad hämtning. Svarar Börsdata inte (kvoten, nätet, nyckeln) provas inte Yahoo, inte
+    heller med ins_id: nattens rad och en tidigare hämtning står kvar. Ingenting skrivs i bolaget; det gör Använd.
+    (True, meddelande) när en rad hämtades, annars (False, varför)."""
     import refresh_ui
     t = company.ticker
-    row, why = refresh_ui.fetch_live("confidence", {"id": t, "ticker": t, "ins_id": company.ins_id,
-                                                    "name": company.name},
-                                     row_id=t, api=api, info_getter=info_getter)
-    if row is None:
-        return False, why
-    n = len(dr.proposals({"rows": {f"confidence:{t}": row}}, company))
+    own = {"id": t, "ticker": t, "ins_id": company.ins_id, "name": company.name, "commodity": company.commodity}
+    key = f"confidence:{t}"
+    f = refresh_ui.fetch_company(t, company.ins_id,
+                                 refs if refs is not None else (lambda: refresh_ui.company_refs("confidence", own)),
+                                 api=api, info_getter=info_getter, sheet_map=refresh_ui.registry_map)
+    if f.row is None:
+        return False, f.why
+    # bolagets egen rad även när refs inte gick att läsa (som fetch_live), med terminspriset för dess råvara
+    import sheets_refresh as sr
+    row = refresh_ui.own_row(f, key, "confidence", sr.commodity_name({"sheet": "confidence", "bucket": "companies",
+                                                                      "row": own}))
+    refresh_ui.set_reach(key, f)
+    reach = refresh_ui.reach_text(f, key)
+    if row is None:                                     # bara om bolagets egen rad hoppades över
+        return False, ("Talen lades inte på bolagets rad. " + reach).strip()
+    n = len(dr.proposals({"rows": {key: row}}, company))
     px, ccy = row.get("price"), str(row.get("currency") or "")
     kurs = (f" (kurs {px:g}{' ' + ccy if ccy else ''})"
             if isinstance(px, (int, float)) and not isinstance(px, bool) else "")
-    return True, (f"{why} " if why else "") + f"{n} tal ur {refresh_ui.source_name(row)}{kurs}"
+    return True, ((f"{f.why} " if f.why else "") + f"{n} tal ur {refresh_ui.source_name(row)}{kurs}"
+                  + (f". {reach}" if reach else ""))

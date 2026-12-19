@@ -378,7 +378,8 @@ def _fetch_now(company: CompanyInput) -> None:
         line = refresh_ui.fetched_line(fetch.refresh_row(refresh_ui.current_blob(), t),
                                        {"name": company.name, "ins_id": company.ins_id})
         if line:
-            a.caption(line.replace("$", "\\$"))
+            reach = refresh_ui.reach_note(f"confidence:{t}")     # vilka andra ark samma hämtning nådde
+            a.caption((line + (" " + reach if reach else "")).replace("$", "\\$"))
 
 
 def spot_line(company: CompanyInput, night: Optional[dict]) -> str:
