@@ -596,11 +596,13 @@ def _durrett(cand: dict) -> tuple:
     return crosssheet, crosssheet.durrett_company(cand.get("ticker"))
 
 
-def _offer(row: dict, field: str, value, text: str, key: str, widget_key: str, on_apply) -> None:
-    """Ett förslag med Använd (refresh_ui.offer). Att rita skriver ingenting. Tyst vid fel."""
+def _offer(row: dict, field: str, value, text: str, key: str, widget_key: str, on_apply, bulk=None) -> None:
+    """Ett förslag med Använd (refresh_ui.offer). Att rita skriver ingenting. Tyst vid fel. bulk='tal': följer med i
+    kortets 'Använd alla tal' (grovsållningens ja-kryss gör det inte — de är en köpgrind, inte tal)."""
     try:
         import refresh_ui
-        refresh_ui.offer(row, field, value, field, key=key, widget_key=widget_key, on_apply=on_apply, text=text)
+        refresh_ui.offer(row, field, value, field, key=key, widget_key=widget_key, on_apply=on_apply, text=text,
+                         bulk=bulk)
     except Exception:
         pass
 
@@ -657,6 +659,18 @@ def _rc():
         return card
     except Exception:
         return None
+
+
+def _card_scope(key: str):
+    """Kortets 'Använd alla tal' och 'Använd alla poängförslag' (refresh_ui.card_scope) — knapparna står där kortet
+    anropar scope.anchor(). Utan refresh_ui ett tomt block."""
+    try:
+        import refresh_ui
+        return refresh_ui.card_scope(key, anchor=False)
+    except Exception:                                   # pragma: no cover
+        import contextlib
+        import types
+        return contextlib.nullcontext(types.SimpleNamespace(anchor=lambda: None))
 
 
 def factor_levels(text: str) -> dict:
@@ -747,9 +761,10 @@ def _candidate_card(data: dict, cand: dict, expanded: bool = False) -> None:
             f"  ·  {hits}/3 fraser  ·  U/N {un:.1f}:1" if un is not None
             else f"{'✅' if all_pass else '🔍'}  {cand.get('ticker','?')}  ·  {hits}/3 fraser")
     rc = _rc()
-    with st.expander(f"{head}  ·  poäng {score}/10", expanded=expanded):
+    with st.expander(f"{head}  ·  poäng {score}/10", expanded=expanded), _card_scope(f"tg_{cand['id']}") as scope:
         top = rc.slot() if rc else None
         _identity_note(cand)
+        scope.anchor()                                  # 'Använd alla tal / poängförslag' — ritas sist, här
         # Grovsållning
         st.markdown(f"<b style='color:{TEXT};'>Grovsållning</b> "
                     f"<span style='color:{DIM};font-size:0.78rem;'>"
@@ -796,7 +811,7 @@ def _candidate_card(data: dict, cand: dict, expanded: bool = False) -> None:
             hit = None
         if hit:
             _offer(cand, "nav", hit[0], hit[1], f"xs_tg_nav_{cand['id']}", f"tg_nav_{cand['id']}",
-                   lambda: _save(data))
+                   lambda: _save(data), bulk="tal")
         down_shown = _num(cand.get("downside"))           # det som står sparat — nya kandidater får −40 när de läggs in
         down = m3.number_input("Nedsida (%)", value=down_shown,
                                step=5.0, key=f"tg_down_{cand['id']}",

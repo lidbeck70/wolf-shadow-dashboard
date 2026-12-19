@@ -36,6 +36,19 @@ def _apply_value(row: dict, field: str, value, widget_key: Optional[str],
         on_apply()
 
 
+def _note_offer(row: dict, nested: Optional[str], field: str, value, text: str) -> None:
+    """Förslaget in i kortets lista (refresh_ui.note_offer) — bara så att 'Använd alla' ser när utdraget och en annan
+    källa säger olika om fältet; utdragets värde följer aldrig med i ett samlat klick. Tyst vid fel."""
+    target = row.get(nested) if nested else row
+    if not isinstance(target, dict):
+        return
+    try:
+        import refresh_ui
+        refresh_ui.note_offer(target, field, value, text)
+    except Exception:                                   # pragma: no cover
+        pass
+
+
 def _apply_catalysts(row: dict, cats: list, on_apply: Optional[Callable],
                      waiting_status: str) -> None:
     existing = {(c.get("name"), c.get("date")) for c in row.get("catalysts", [])}
@@ -152,6 +165,8 @@ def render_extractor(sheet: str, row: dict, widget_keys: dict,
                     b.button("Använd", key=f"{skey}_use_{p['key']}", on_click=_apply_value,
                              args=(row, p["key"], p["value"], widget_keys[p["key"]], on_apply,
                                    (nested or {}).get(p["key"])))
+                    _note_offer(row, (nested or {}).get(p["key"]), p["key"], p["value"],
+                                f"🤖 Utdraget: {p['label']} {val}{unit}{page}")
             else:
                 b.caption("läsning")
         if res["catalysts"]:

@@ -21,18 +21,24 @@ fetch_company: EN hämtning för bolaget läggs i sessionen under alla dess rade
 (Rick Rule, Royalty C, Poängmodellen, Tiggre, Durrett/Wolf Asymmetry) — bara
 rader med samma ins_id, eller utan ins_id och på samma notering. Raden under
 knappen säger vilka ark det gällde och vilka som hoppades över.
+
+card_scope: 'Använd alla tal (n)' och 'Använd alla poängförslag (m)' överst på
+kortet — förslagen kortet ritade i körningen, listade med källa före klicket.
 """
 from __future__ import annotations
 
 import html
 import re
+import threading
 import unicodedata
+from contextlib import contextmanager
 from difflib import SequenceMatcher
 from typing import Callable, NamedTuple, Optional
 
 import streamlit as st
 
 DIM = "#8a8578"
+TAL, POANG = "tal", "poang"         # kortets två samlade klick (card_scope): tal och poängförslag
 
 # Bolagsformer och ord som inte skiljer bolag åt: "Boliden AB" liknar "Boliden", men "Gold" gör inte
 # "Gold Fields" till "Gold Resource".
@@ -838,13 +844,19 @@ def _same(cur, value) -> bool:
 
 def offer(row: dict, field: str, value, label: str, key: str, source: str = "Börsdata", asof: str = "",
           widget_key: Optional[str] = None, on_apply: Optional[Callable] = None, cast: Optional[Callable] = None,
-          fmt="{:g}", unit: str = "", note: str = "", text: str = "") -> bool:
+          fmt="{:g}", unit: str = "", note: str = "", text: str = "", bulk: Optional[str] = None,
+          needs=(), doubt: str = "") -> bool:
     """Ett förslag av vilken typ som helst (tal, text, val, kryss): '🤖 <källa> <datum>: <etikett> <värde> · Använd'.
     Använd skriver fältet i raden och widgetens state via on_click (_apply, samma mekanik som suggest) — inget annat
     skrivs, och att rita förslaget skriver ingenting. cast=int för heltalsrutor (Streamlit tar inte ett flyttal i en
     heltalsruta). Ritas inte när fältet redan har värdet. note = kort tillägg efter värdet (underlaget). text = färdig
     rad i stället för källa/etikett/värde ('Förslag: Olja (BERSERK-listan)'). key gör knappen unik. True när
-    förslaget ritades."""
+    förslaget ritades.
+
+    bulk = TAL eller POANG: förslaget följer med i kortets 'Använd alla' (card_scope); None (standard) = bara sitt eget
+    Använd. needs = fälten förslaget räknades på ('price', eller (rad, fält)) — ändras ett av dem i samma samlade
+    klick tas förslaget inte med där. doubt = skälet att ändå hålla det utanför (matched_doubt: talet kommer ur en
+    Börsdata-rad vars bolag heter något annat än raden) — det står under 'Tas inte med'."""
     if value is None:
         return False
     if cast is not None:
@@ -858,6 +870,7 @@ def offer(row: dict, field: str, value, label: str, key: str, source: str = "Bö
     text = text or (f"🤖 {source}{when}: {label} {_shown(value, fmt)}" + (f" {unit}" if unit else "")
                     + (f" — {note}" if note else ""))
     _offer_line(text, key, _apply, (row, field, value, widget_key, on_apply))
+    _register(row, {field: value}, {field: widget_key} if widget_key else {}, on_apply, text, bulk, needs, doubt)
     return True
 
 
@@ -887,16 +900,17 @@ def _same_rel(cur, value) -> bool:
 
 
 def offer_fields(row: dict, values: dict, text: str, key: str, widget_keys: Optional[dict] = None,
-                 on_apply: Optional[Callable] = None) -> bool:
+                 on_apply: Optional[Callable] = None, bulk: Optional[str] = None, needs=(), doubt: str = "") -> bool:
     """Tal som bara gäller tillsammans (GEO per aktie nu och för tre år sedan) med EN Använd. text = hela raden,
     med talen bakom förslaget. Använd skriver alla fälten i raden och deras rutor (widget_keys: fält → nyckel) via
     on_click, som offer — att rita skriver ingenting. Ritas inte när något värde saknas, eller när alla fälten
-    redan har sina värden. True när förslaget ritades."""
+    redan har sina värden. True när förslaget ritades. bulk, needs och doubt som i offer."""
     if not values or any(v is None for v in values.values()):
         return False
     if all(_same_rel(row.get(f), v) for f, v in values.items()):
         return False
     _offer_line(text, key, _apply_fields, (row, dict(values), dict(widget_keys or {}), on_apply))
+    _register(row, values, widget_keys or {}, on_apply, text, bulk, needs, doubt)
     return True
 
 
@@ -945,10 +959,11 @@ def commodity_choice(row: dict, names, key: str, on_apply: Optional[Callable] = 
 def suggest(sheet: str, row: dict, field: str, source_field: str, label: str,
             widget_key: Optional[str] = None, on_apply: Optional[Callable] = None,
             fmt: str = "{:g}", with_currency: bool = False, row_id=None,
-            unit_field: Optional[str] = None, lo: Optional[float] = None) -> None:
+            unit_field: Optional[str] = None, lo: Optional[float] = None, bulk: Optional[str] = TAL) -> None:
     """Rita förslaget om det finns och skiljer sig från fältets värde. lo = fältets golv: ett förslag under det
     (Börsdatas negativa EV/EBITDA vid negativt EBITDA) erbjuds inte — rutan skulle inte kunna visa det. En rad
-    hämtad nu (current_blob) går före nattens och märks '(hämtat nu)'; Yahoo-reservens med symbolen."""
+    hämtad nu (current_blob) går före nattens och märks '(hämtat nu)'; Yahoo-reservens med symbolen. Ett ritat
+    förslag följer med i kortets 'Använd alla tal' (card_scope) — bulk=None tar bort det därifrån."""
     blob = current_blob()
     sug = suggestion(blob, sheet, row, source_field, row_id=row_id,
                      unit_field=unit_field)
@@ -968,9 +983,313 @@ def suggest(sheet: str, row: dict, field: str, source_field: str, label: str,
     kept = _kept_night(srow, source_field)          # nattens tal under en hämtad rad: nattens källa, inte 'nu'
     src = "Börsdata" if kept else html.escape(source_name(srow))
     now = " (hämtat nu)" if is_live(ref) and not kept else ""
+    note = matched_note(blob, sheet, row, row_id)
     c1, c2 = st.columns([3, 1])
     c1.markdown(f"<span style='color:{DIM};font-size:0.78rem;'>🤖 {src} {asof}{now}: "
-                f"{label} {fmt.format(val)}{unit}{matched_note(blob, sheet, row, row_id)}</span>",
+                f"{label} {fmt.format(val)}{unit}{note}</span>",
                 unsafe_allow_html=True)
     c2.button("Använd", key=f"rf_{sheet}_{row_id or row.get('id')}_{field}",
               on_click=_apply, args=(row, field, val, widget_key, on_apply))
+    _register(row, {field: val}, {field: widget_key} if widget_key else {}, on_apply,
+              html.unescape(f"🤖 {src} {asof}{now}: {label} {fmt.format(val)}{unit}{note}"), bulk,
+              doubt=matched_doubt(row, note))
+
+
+# ── 'Använd alla' på kortet (Arken våg 1, PR 4) ──────────────────────────────
+# card_scope samlar förslagen som RITAS under en körning av kortet (suggest, offer och offer_fields; extraktionens rader
+# via note_offer — de är bara med för att se när två källor säger olika). Överst i kortet, i en platshållare efter
+# kortets rad och 'Hämta nu', står sedan 'Använd alla tal (n)' och 'Använd alla poängförslag (m)': en popover listar
+# varje värde med sin källrad, och knappen i den skriver in exakt de listade värdena — args frysta när listan ritades —
+# med samma _apply som ett enskilt Använd, och on_apply (sessionens _save) en gång. Att rita skriver ingenting.
+BULK_LABEL = {TAL: "Använd alla tal", POANG: "Använd alla poängförslag"}
+BULK_MIN = 2                        # en knapp först från två värden — ett enda har redan sitt Använd bredvid sig
+BULK_WHAT = {TAL: "tal", POANG: "poängförslag"}
+# Fält som aldrig följer med i ett samlat klick, vad anroparen än säger: identiteten (råvara, Börsdata-id) och dina
+# egna beslut (review.catalog: Bara du — position, kvalitetsgrind, trigger, säljregel, CSM:s kryss, Scorecardets
+# grindar)
+NEVER_BULK = frozenset({
+    "commodity", "ins_id", "ticker", "name", "bd_name",
+    "position_pct", "position_pct_total", "position_pct_strategy", "strategy", "sell_rule",
+    "gate", "trigger", "is_core", "secured_cash", "bear_survival", "is_holding",
+    "strategi_aktiv", "granskning_klar", "screener_kval", "inga_roda_flaggor", "sakerhetsmarginal",
+    "trigger_definierad", "position_saljregel",
+})
+NEVER_NOTE = ("Tas aldrig med: råvara och Börsdata-id, dina egna beslut (position, kvalitetsgrind, trigger), fält där "
+              "två källor säger olika och tal ur ett bolag som heter något annat än raden — dem väljer du själv.")
+SAVE_NOTE = "Skrivs in i raden och rutorna — inget sparas förrän du trycker 💾."
+MATCHED_DOUBT = "Börsdatas bolag heter något annat än raden — kontrollera och tryck dess eget Använd."
+NONAME_DOUBT = ("Raden saknar bolagsnamn, så det går inte att se att Börsdatas bolag är rätt — fyll i namnet så kan "
+                "Börsdatas tal tas med, eller tryck dess eget Använd.")
+
+
+def matched_doubt(row, note: str) -> str:
+    """Skälet att hålla ett förslag ur sifferuppdateringen utanför 'Använd alla' när matched_note gav en
+    '(matchat: …)'-rad: Börsdatas bolag heter något annat — eller raden saknar namn. '' när note är tom."""
+    if not note:
+        return ""
+    return MATCHED_DOUBT if str((row or {}).get("name") or "").strip() else NONAME_DOUBT
+
+
+def blob_doubt(sheet: str, row: dict, row_id=None) -> str:
+    """matched_doubt för arkradens rad <sheet>:<id> i sifferuppdateringen (current_blob) — för förslag som räknas ur
+    den raden utan suggest (P/NAV- och GEO-räknarna, DS, nattens insiderkluster). '' utan blob eller vid fel."""
+    try:
+        return matched_doubt(row, matched_note(current_blob(), sheet, row, row_id))
+    except Exception:                                   # pragma: no cover
+        return ""
+
+
+class Pending(NamedTuple):
+    """Ett förslag kortet ritade: vad Använd skriver och raden det visades med."""
+    row: dict
+    values: dict                 # {fält: värde} — det _apply skriver
+    widget_keys: dict            # {fält: rutans nyckel}
+    on_apply: Optional[Callable]
+    text: str                    # källraden, oescapad
+    kind: Optional[str]          # TAL, POANG eller None (bara sitt eget Använd)
+    needs: tuple = ()            # ((rad, fält), …) som förslaget räknades på
+    doubt: str = ""              # varför det inte tas med fast slaget stämmer ('matchat: …' — kanske fel bolag)
+
+
+class Scope:
+    """Ett korts förslag under en körning (card_scope) och platshållaren knapparna ritas i."""
+
+    def __init__(self, key: str):
+        self.key = key
+        self.items: list = []
+        self.place = None
+
+    def anchor(self) -> None:
+        """Platshållaren för knapparna här i kortet (st.empty) — en gång; ritas när kortet är klart."""
+        if self.place is None:
+            try:
+                self.place = st.empty()
+            except Exception:                           # pragma: no cover
+                self.place = None
+
+
+_LOCAL = threading.local()          # en körning per tråd i Streamlit: kortens förslag blandas aldrig mellan sessioner
+
+
+def _stack() -> list:
+    s = getattr(_LOCAL, "scopes", None)
+    if s is None:
+        s = _LOCAL.scopes = []
+    return s
+
+
+def _register(row, values: dict, widget_keys: dict, on_apply, text: str, kind: Optional[str], needs=(),
+              doubt: str = "") -> None:
+    """Ett ritat förslag in i kortets lista (bara inne i card_scope). Identiteten och Bara du-fälten (NEVER_BULK) blir
+    aldrig med i ett samlat klick. needs: 'fält' (samma rad) eller (rad, fält). doubt: skälet att hålla det utanför
+    klicket ändå — det står under 'Tas inte med'."""
+    stack = _stack()
+    if not stack or not isinstance(row, dict) or not values:
+        return
+    if kind not in (TAL, POANG) or any(f in NEVER_BULK for f in values):
+        kind = None
+    need = tuple((n if isinstance(n, tuple) else (row, n)) for n in (needs or ()))
+    stack[-1].items.append(Pending(row, dict(values), dict(widget_keys or {}), on_apply, str(text or ""), kind, need,
+                                   str(doubt or "")))
+
+
+def note_offer(row: dict, field: str, value, text: str) -> None:
+    """Ett förslag med eget Använd utanför refresh_ui (extraktionen): bara med i kortets lista för att se när två
+    källor säger olika om fältet — det tas aldrig med i ett samlat klick."""
+    _register(row, {field: value}, {}, None, text, None)
+
+
+@contextmanager
+def card_scope(key: str, anchor: bool = True):
+    """Kortets förslag under körningen: suggest, offer och offer_fields registrerar det de ritar, och vid slutet står
+    'Använd alla tal (n)' och 'Använd alla poängförslag (m)' i platshållaren (anchor=True: där blocket börjar, annars
+    där kortet anropar scope.anchor()). key gör knapparnas nycklar unika (rf_all_<key>_tal / _poang). Ett fel i kortet
+    (st.rerun när en rad tas bort) ritar inga knappar."""
+    scope = Scope(str(key))
+    if anchor:
+        scope.anchor()
+    stack = _stack()
+    stack.append(scope)
+    try:
+        yield scope
+    except BaseException:
+        _pop(scope)
+        raise
+    _pop(scope)
+    render_bulk(scope)
+
+
+def _pop(scope: Scope) -> None:
+    stack = _stack()
+    if scope in stack:
+        stack.remove(scope)
+
+
+def _cell_ids(fn) -> tuple:
+    out = []
+    for c in getattr(fn, "__closure__", None) or ():
+        try:
+            out.append(id(c.cell_contents))
+        except ValueError:                              # tom cell
+            out.append(None)
+    return tuple(out)
+
+
+def _fn_key(fn) -> tuple:
+    """Samma callback? Samma funktion med samma fångade objekt — två 'lambda: _save(data)' på olika rader i kortet är
+    samma sak och körs en gång."""
+    code = getattr(fn, "__code__", None)
+    if code is None:
+        func = getattr(fn, "__func__", None)
+        return ("m", id(getattr(fn, "__self__", None)), id(func)) if func is not None else ("o", id(fn))
+    kw = getattr(fn, "__kwdefaults__", None) or {}
+    return ("f", code.co_code, code.co_consts, code.co_names, code.co_freevars, id(getattr(fn, "__globals__", None)),
+            _cell_ids(fn), tuple(id(d) for d in (getattr(fn, "__defaults__", None) or ())),
+            tuple(sorted((k, id(v)) for k, v in kw.items())))
+
+
+def unique_callbacks(fns) -> list:
+    """Callbackarna utan dubbletter (_fn_key), i ordning."""
+    seen, out = set(), []
+    for fn in fns:
+        if fn is None:
+            continue
+        try:
+            k = _fn_key(fn)
+            hash(k)
+        except Exception:                               # pragma: no cover — okänt slag: identiteten
+            k = ("o", id(fn))
+        if k not in seen:
+            seen.add(k)
+            out.append(fn)
+    return out
+
+
+class BulkPlan(NamedTuple):
+    """Vad kortets två knappar skriver in, och det som inte tas med."""
+    tal: list                    # [Pending]
+    poang: list                  # [Pending]
+    conflicts: list              # [(slag, [text, …])] — två förslag på samma fält som säger olika
+    held: list                   # [(Pending, Pending)] — räknat på ett fält som det andra förslaget ändrar i klicket
+    doubtful: list               # [Pending] — med ett skäl (doubt) att välja själv
+
+
+def plan_bulk(items) -> BulkPlan:
+    """Dela kortets förslag i de två samlade klicken. Ett fält med två förslag som säger olika (vilka källor som helst,
+    även extraktionens) tas inte med alls; samma värde ur två källor skrivs en gång. Ett förslag som räknades på ett
+    fält som ett annat förslag i samma klick ändrar (needs) hålls kvar för ett eget Använd, liksom ett med ett skäl att
+    välja själv (doubt: Börsdatas bolag heter något annat än raden). Ett poängförslag räknat på ett tal som 'Använd alla
+    tal' skriver in hålls också — annars blir poängen kvar på det gamla talet om poängknappen trycks först (talet
+    först, så räknas förslaget om). Ren funktion."""
+    items = list(items or ())
+    by_field: dict = {}
+    for it in items:
+        for f, v in it.values.items():
+            by_field.setdefault((id(it.row), f), []).append((v, it))
+    bad, conflicts = set(), []
+    for k, offers in by_field.items():
+        first = offers[0][0]
+        if any(not _same(v, first) or not _same(first, v) for v, _it in offers[1:]):
+            bad.add(k)
+            kinds = frozenset(it.kind for _v, it in offers) & {TAL, POANG}
+            if kinds:                                   # bara fält som annars hade följt med
+                conflicts.append((kinds, list(dict.fromkeys(it.text for _v, it in offers))))
+    out: dict = {TAL: [], POANG: []}
+    held: list = []
+    doubtful = [it for it in items if it.kind in (TAL, POANG) and it.doubt]
+    for kind in (TAL, POANG):
+        picked, seen = [], set()
+        for it in items:
+            if it.kind != kind or it.doubt:
+                continue
+            keys = {(id(it.row), f) for f in it.values}
+            if keys & bad or keys <= seen:              # olika förslag, eller samma värde redan med
+                continue
+            seen |= keys
+            picked.append(it)
+        changed = True
+        while changed:                                  # bara borttagningar: stannar alltid
+            changed = False
+            for it in list(picked):
+                # poängförslagen prövas också mot talen tal-knappen skriver in (out[TAL] är klar före POANG)
+                writers = picked + (out[TAL] if kind == POANG else [])
+                writer = next((o for r, f in it.needs for o in writers
+                               if o is not it and o.row is r and f in o.values), None)
+                if writer is not None:
+                    picked.remove(it)
+                    held.append((it, writer))
+                    changed = True
+        out[kind] = picked
+    return BulkPlan(out[TAL], out[POANG], conflicts, held, doubtful)
+
+
+def apply_all(items: tuple, callbacks: tuple) -> None:
+    """on_click för 'Använd alla': varje listat värde in i sin rad och ruta (_apply, som ett enskilt Använd), sedan
+    varje callback en gång."""
+    for row, values, widget_keys in items:
+        for field, value in values.items():
+            _apply(row, field, value, widget_keys.get(field), None)
+    for fn in callbacks:
+        fn()
+
+
+# Popovern får en tak-höjd och rullar inuti: en lång lista öppnad mitt på telefonens skärm hamnar annars delvis ovanför
+# skärmkanten (popovern följer knappen). Bara popovrar med listan (.rf-bulk) — inga andra.
+BULK_POP_CSS = ("<style>div[data-testid='stPopoverBody']:has(.rf-bulk){max-height:min(46vh,560px);overflow-y:auto;"
+                "overscroll-behavior:contain;}</style>")
+
+
+def _lines_html(texts, color: str) -> str:
+    return "".join(f"<div style='color:{color};font-size:13px;line-height:1.45;margin:0 0 6px;'>• "
+                   f"{html.escape(str(t)).replace('$', '&#36;')}</div>" for t in texts)
+
+
+def bulk_popover(label: str, lines, key: str, on_click: Callable, args: tuple, button: str,
+                 skipped=(), notes=(), container=None) -> None:
+    """Popovern bakom en samlad knapp: varje värde med sin källrad (lines), det som inte tas med (skipped) och knappen
+    som skriver in exakt det listade (on_click med frysta args). Att öppna popovern skriver ingenting."""
+    from ui.tokens import MUTED, NOTE, TEXT
+    with (container or st).popover(label, width="stretch"):
+        st.markdown(BULK_POP_CSS + f"<div class='rf-bulk'>{_lines_html(lines, TEXT)}</div>", unsafe_allow_html=True)
+        if skipped:
+            st.markdown(f"<div style='color:{MUTED};font-size:12px;letter-spacing:.06em;text-transform:uppercase;"
+                        f"margin:8px 0 4px;'>Tas inte med</div>" + _lines_html(skipped, NOTE), unsafe_allow_html=True)
+        st.button(button, key=key, on_click=on_click, args=args, type="primary", width="stretch")
+        for n in notes:
+            st.markdown(f"<div style='color:{NOTE};font-size:13px;line-height:1.45;margin-top:4px;'>"
+                        f"{html.escape(n).replace('$', '&#36;')}</div>", unsafe_allow_html=True)
+
+
+def _skipped(plan: BulkPlan, kind: str) -> list:
+    """Raderna 'Tas inte med' i knappens popover: förslag som säger olika, det som räknades på ett fält klicket
+    ändrar, och poängförslag räknade på ett tal som 'Använd alla tal' skriver in (bara den egna knappens)."""
+    out = [f"Två förslag säger olika — välj själv: {' · '.join(texts)}" for kinds, texts in plan.conflicts
+           if kind in kinds]
+    out += [(f"{it.text} — räknat på värdet före ”{writer.text}”, som skrivs in i samma klick. Tryck dess eget Använd "
+             f"efteråt.") if writer.kind == it.kind else
+            (f"{it.text} — räknat på värdet före ”{writer.text}”, som också föreslås. Skriv in talet först (dess "
+             f"Använd eller {BULK_LABEL[TAL]}), så räknas förslaget om.") for it, writer in plan.held
+            if it.kind == kind]
+    out += [f"{it.text} — {it.doubt}" for it in plan.doubtful if it.kind == kind]
+    return out
+
+
+def render_bulk(scope: Scope) -> None:
+    """Kortets två knappar i platshållaren — bara de som har minst BULK_MIN värden att skriva in. Inget skrivs här."""
+    if scope.place is None:
+        return
+    plan = plan_bulk(scope.items)
+    groups = [(kind, items) for kind, items in ((TAL, plan.tal), (POANG, plan.poang)) if len(items) >= BULK_MIN]
+    if not groups:
+        return
+    try:
+        box = scope.place.container(horizontal=True, gap="small")
+        for kind, items in groups:
+            frozen = tuple((it.row, dict(it.values), dict(it.widget_keys)) for it in items)
+            calls = tuple(unique_callbacks(it.on_apply for it in items))
+            bulk_popover(f"{BULK_LABEL[kind]} ({len(items)})", [it.text for it in items],
+                         f"rf_all_{scope.key}_{kind}", apply_all, (frozen, calls),
+                         f"Skriv in {len(items)} {BULK_WHAT[kind]}", skipped=_skipped(plan, kind),
+                         notes=(SAVE_NOTE, NEVER_NOTE), container=box)
+    except Exception:                                   # pragma: no cover — knapparna får aldrig fälla kortet
+        pass

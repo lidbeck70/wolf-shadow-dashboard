@@ -427,6 +427,18 @@ def _rc():
         return None
 
 
+def _card_scope(key: str):
+    """Kortets 'Använd alla tal' och 'Använd alla poängförslag' (refresh_ui.card_scope) — knapparna står där kortet
+    anropar scope.anchor(). Utan refresh_ui ett tomt block."""
+    try:
+        import refresh_ui
+        return refresh_ui.card_scope(key, anchor=False)
+    except Exception:                                   # pragma: no cover
+        import contextlib
+        import types
+        return contextlib.nullcontext(types.SimpleNamespace(anchor=lambda: None))
+
+
 def _screen_section(data: dict, key: str) -> None:
     """Håvens träffar (screens_scan.py: sprott/durrett) med "lägg in i arket"."""
     try:
@@ -520,11 +532,12 @@ def _rows(data: dict, key: str) -> None:
         head = (f"{row.get('ticker','?')} · {row.get('commodity') or '—'} · "
                 f"{sc if sc is not None else '–'}/{MAX_SCORE} p · "
                 f"{vd or 'ej poängsatt'}")
-        with st.expander(head, expanded=bool(foc)):
+        with st.expander(head, expanded=bool(foc)), _card_scope(f"sc_{row['id']}") as scope:
             top = rc.slot() if rc else None
             if _commodity(row, f"sc_com_{row['id']}", lambda: _save(data)):
                 _save(data)
             _fetch_button(row, key)                     # Hämta nu: Börsdatas tal som förslag, utan att vänta på natten
+            scope.anchor()                              # 'Använd alla tal / poängförslag' — ritas sist, här
             if key == SPROTT:
                 _sprott_math(data, row)
                 _extract_section(data, row, SPROTT)
@@ -540,7 +553,8 @@ def _rows(data: dict, key: str) -> None:
             # sheet: 'Aktier 3 år' och 'Historik' får Börsdatas aktiehistorik (scoring:<id>) som förslag;
             # runwayn ur kortets kassa och burn, med talen som underlag.
             with st.expander("🧪 DS — utspädningsrisk", expanded=False):
-                if controls_ui.render_ds(row, row["id"], rw, sheet="scoring", runway_note=rw_note):
+                if controls_ui.render_ds(row, row["id"], rw, sheet="scoring", runway_note=rw_note,
+                                         runway_needs=("cash", "burn") if key == SPROTT else ()):
                     _save(data)
 
             blocked = ctl.ds_blocks_buy(row)
@@ -618,16 +632,18 @@ def _sprott_math(data: dict, row: dict) -> None:
         if _num(fac.get("balans")) is None:                 # obedömd faktor: förslag med Använd
             _factor_offer(data, row, "balans", pts, "Kortet",
                           f"{controls_ui.card_runway(cash, burn)[1]}. Nettokassa och emissionshistorik kan "
-                          f"flytta den.")
+                          f"flytta den.", needs=((row, "cash"), (row, "burn")))
         else:
             st.caption(f"Runwayen motsvarar {pts} p på faktor 1 — förslag, inte "
                        f"facit. Nettokassa och emissionshistorik kan flytta den.")
 
 
-def _factor_offer(data: dict, row: dict, fkey: str, points: int, source: str, note: str) -> None:
+def _factor_offer(data: dict, row: dict, fkey: str, points: int, source: str, note: str, needs=()) -> None:
     """Förslag på en faktor med Använd (refresh_ui.offer, samma knapp som arkens andra förslag): klicket skriver
     faktorn och rullgardinen och sparar i sessionen (💾 sparar som vanligt). Att rita förslaget skriver ingenting.
-    Visas bara för en obedömd faktor — ditt svar skrivs aldrig över härifrån."""
+    Visas bara för en obedömd faktor — ditt svar skrivs aldrig över härifrån. Följer med i kortets 'Använd alla
+    poängförslag'; needs = kortets fält poängen räknades på ((rad, 'cash'), …) — hålls när 'Använd alla tal' byter
+    dem."""
     f = FACTOR_BY_KEY[fkey]
     crit = {2: f.two, 1: f.one, 0: f.zero}
     try:
@@ -636,7 +652,8 @@ def _factor_offer(data: dict, row: dict, fkey: str, points: int, source: str, no
         return
     refresh_ui.offer(row.setdefault("factors", {}), fkey, points, f.label.split(". ", 1)[-1],
                      key=f"sc_f_{row['id']}_{fkey}", source=source, widget_key=f"sc_f_{row['id']}_{fkey}",
-                     on_apply=lambda: _save(data), cast=int, fmt=lambda p: f"{p} p ({crit[p]})", note=note)
+                     on_apply=lambda: _save(data), cast=int, fmt=lambda p: f"{p} p ({crit[p]})", note=note,
+                     bulk=refresh_ui.POANG, needs=needs)
 
 
 def _durrett_aisc_offer(data: dict, row: dict) -> None:
@@ -649,7 +666,8 @@ def _durrett_aisc_offer(data: dict, row: dict) -> None:
                                             row.get("ticker"))
         if hit:
             refresh_ui.offer(row, "aisc", hit[0], "AISC", key=f"xs_sc_aisc_{row['id']}",
-                             widget_key=f"sc_aisc_{row['id']}", on_apply=lambda: _save(data), text=hit[1])
+                             widget_key=f"sc_aisc_{row['id']}", on_apply=lambda: _save(data), text=hit[1],
+                             bulk=refresh_ui.TAL)
     except Exception:
         pass
 

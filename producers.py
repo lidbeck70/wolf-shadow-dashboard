@@ -747,17 +747,20 @@ def _durrett(row: dict):
         return None
 
 
-def _durrett_offer(data: dict, row: dict, field: str, make, key: str, widget_key: str, on_apply=None) -> None:
+def _durrett_offer(data: dict, row: dict, field: str, make, key: str, widget_key: str, on_apply=None,
+                   needs=()) -> None:
     """Ett förslag ur Durrett-arket med Använd — samma knapp som arkens andra förslag (refresh_ui.offer). make(
     crosssheet) ger (värde, text) eller None. Att rita skriver ingenting; klicket skriver fältet och sparar i
-    sessionen. Tyst vid fel — ett förslag får aldrig fälla kortet."""
+    sessionen. Tyst vid fel — ett förslag får aldrig fälla kortet. Följer med i kortets 'Använd alla tal'; needs =
+    fälten förslaget prövades mot (kortets råvarupris)."""
     try:
         import crosssheet
         import refresh_ui
         hit = make(crosssheet)
         if hit:
             refresh_ui.offer(row, field, hit[0], field, key=key, widget_key=widget_key,
-                             on_apply=on_apply or (lambda: _save(data)), text=hit[1])
+                             on_apply=on_apply or (lambda: _save(data)), text=hit[1], bulk=refresh_ui.TAL,
+                             needs=needs)
     except Exception:
         pass
 
@@ -803,6 +806,17 @@ def _fresh_row(row: dict) -> dict:
         return dict(((refresh_ui.current_blob() or {}).get("rows") or {}).get(f"producers:{row.get('id')}") or {})
     except Exception:
         return {}
+
+
+def _fresh_doubt(row: dict) -> str:
+    """Skälet att hålla P/NAV- och GEO-räknarnas förslag (räknade ur _fresh_row) utanför 'Använd alla tal' när
+    sifferuppdateringens bolag heter något annat än raden — som Börsdatas egna tal på kortet (refresh_ui.blob_doubt).
+    '' annars."""
+    try:
+        import refresh_ui
+        return refresh_ui.blob_doubt("producers", row)
+    except Exception:                                   # pragma: no cover
+        return ""
 
 
 def _fetch_button(row: dict, sheet: str = "rule") -> None:
@@ -869,6 +883,18 @@ def _rc():
         return card
     except Exception:
         return None
+
+
+def _card_scope(key: str):
+    """Kortets 'Använd alla tal' och 'Använd alla poängförslag' (refresh_ui.card_scope) — knapparna står där kortet
+    anropar scope.anchor(). Utan refresh_ui ett tomt block."""
+    try:
+        import refresh_ui
+        return refresh_ui.card_scope(key, anchor=False)
+    except Exception:                                   # pragma: no cover
+        import contextlib
+        import types
+        return contextlib.nullcontext(types.SimpleNamespace(anchor=lambda: None))
 
 
 def _screen_section(screen_key: str, data: dict, bucket: str, extra) -> None:
@@ -1041,10 +1067,12 @@ def _producers(data: dict) -> None:
         # i fokus monterar om kortet, så att det öppnas när du väljer det i Fokus (en nycklad expander minns annars
         # sitt läge i webbläsaren och struntar i expanded=)
         with st.expander(rule_head(r), expanded=bool(foc),
-                         key=f"pr_card_{row['id']}" + ("_fokus" if foc else "")):
+                         key=f"pr_card_{row['id']}" + ("_fokus" if foc else "")), \
+                _card_scope(f"pr_{row['id']}") as scope:
             top = rc.slot() if rc else None             # domen, räknaren och "Saknas" — fylls sist i kortet
             changed = _commodity(row, f"pr_com_{row['id']}", lambda: _save(data))
             _fetch_button(row)
+            scope.anchor()                              # 'Använd alla tal / poängförslag' — ritas sist, här
             v1, v2, v3, v4 = st.columns(4)
             shown = {k: _nonneg(row.get(k)) for k in ("ev_ebitda", "unit_cost", "price")}
             ev = v1.number_input("EV/EBITDA", min_value=0.0, step=0.5,
@@ -1083,7 +1111,7 @@ def _producers(data: dict) -> None:
                 _durrett_offer(data, row, "unit_cost",
                                lambda xs: xs.cost_offer(durrett, row.get("commodity"), row.get("ticker"),
                                                         row.get("price")),
-                               f"xs_pr_cost_{row['id']}", f"pr_c_{row['id']}")
+                               f"xs_pr_cost_{row['id']}", f"pr_c_{row['id']}", needs=("price",))
             _neg_note(row, {"ev_ebitda": "EV/EBITDA", "unit_cost": "kostnad per enhet", "price": "råvarupris"})
             if _write_changed(row, (("ev_ebitda", ev, shown["ev_ebitda"]), ("nd_ebitda", nd, row.get("nd_ebitda")),
                                     ("unit_cost", cost, shown["unit_cost"]), ("price", price, shown["price"]))):
@@ -1268,7 +1296,7 @@ def _ev_nav_section(data: dict, row: dict, durrett=None) -> bool:
             pair = None
         if pair is not None:
             _durrett_offer(data, row, "nav_musd", lambda xs: (pair.nav, pair.text), f"xs_pr_nav_{rid}", k_nav,
-                           on_apply=lambda: _apply_nav_pair(data, row, pair.price, pair.source))
+                           on_apply=lambda: _apply_nav_pair(data, row, pair.price, pair.source), needs=("price",))
     _neg_note(row, {"ev_musd": "EV", "nav_musd": "NAV efter skatt", "nav_price": "metallpris i NAV"})
     changed = _write_changed(row, (("ev_musd", ev, shown["ev_musd"]), ("nav_musd", nav, shown["nav_musd"]),
                                    ("nav_price", np_, shown["nav_price"])))
@@ -1359,7 +1387,8 @@ def _pnav_calc(data: dict, row: dict, fresh: dict, bottom) -> Optional[float]:
         s = pnav_suggestion(fresh, navps, nccy, bottom)
         if s.values:
             if not _offer(row, "pnav_now", s.values["pnav_now"], "P/NAV nu", key=f"ro_pnav_calc_{rid}",
-                          widget_key=f"ro_pn_{rid}", on_apply=lambda: _save(data), cast=float, text=s.text):
+                          widget_key=f"ro_pn_{rid}", on_apply=lambda: _save(data), cast=float, text=s.text,
+                          bulk="tal", doubt=_fresh_doubt(row)):
                 st.caption(f"{s.text} — står redan i rutan.")
         elif s.text:
             st.caption(s.text)
@@ -1405,7 +1434,7 @@ def _geo_calc(data: dict, row: dict, fresh: dict) -> None:
         if s.values:
             if not _offer_fields(row, s.values, s.text, key=f"ro_geo_calc_{rid}",
                                  widget_keys={"geo_now": f"ro_gn_{rid}", "geo_3y": f"ro_g3_{rid}"},
-                                 on_apply=lambda: _save(data)):
+                                 on_apply=lambda: _save(data), bulk="tal", doubt=_fresh_doubt(row)):
                 st.caption(f"{s.text} — står redan i rutorna.")
             if s.note:
                 st.caption(s.note)
@@ -1452,11 +1481,13 @@ def _royalty(data: dict) -> None:
             continue
         # Nycklad som Rick Rule-korten, med samma fokussuffix (kortet öppnas när du väljer det i Fokus)
         with st.expander(royalty_head(r), expanded=bool(foc),
-                         key=f"ro_card_{row['id']}" + ("_fokus" if foc else "")):
+                         key=f"ro_card_{row['id']}" + ("_fokus" if foc else "")), \
+                _card_scope(f"ro_{row['id']}") as scope:
             top = rc.slot() if rc else None             # signalen, räknaren och "Saknas" — fylls sist i kortet
             _identity_note(row)
             changed = _level(row)
             _fetch_button(row, "royalty")               # Hämta nu: Börsdatas tal som förslag, utan att vänta på natten
+            scope.anchor()                              # 'Använd alla tal' — ritas sist, här
 
             p1, p2, p3 = st.columns(3)
             shown = {k: _nonneg(row.get(k)) for k in ("pnav_now", "pnav_bottom", "ev_now", "ev_median",
