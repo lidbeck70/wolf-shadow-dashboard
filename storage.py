@@ -446,6 +446,24 @@ def save_session(name: str) -> SaveResult:
     return result
 
 
+def save_many(names) -> tuple:
+    """Sparar flera lager på ett klick — samma save_session per lager som 💾 Spara på varje sida.
+
+    Returnerar (done, failed): done = lagren som är klara (ett lager utan osparade ändringar skrivs inte men räknas
+    som klart), failed = [(namn, felet)]. Ett lager vars läsning misslyckades vägras av save_session som förut och
+    hamnar i failed; de övriga sparas ändå. En commit per sparat lager, precis som när sidorna sparas var för sig.
+    """
+    done, failed = [], []
+    for name in names:
+        try:
+            if is_dirty(name):
+                save_session(name)
+            done.append(name)
+        except Exception as exc:                        # StorageError och nätfel — anroparen visar dem, sväljs inte
+            failed.append((name, str(exc)))
+    return done, failed
+
+
 def meta(name: str) -> dict:
     return st.session_state.get(_meta_key(name), {}) or {}
 
