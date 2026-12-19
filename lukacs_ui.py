@@ -9,6 +9,7 @@ True om något ändrats, precis som de andra kontrollsektionerna.
 from __future__ import annotations
 
 import re
+from typing import Optional
 
 import streamlit as st
 
@@ -286,6 +287,37 @@ def _usd_price(price, cur: dict, ref: dict, row: dict, widget_key: str) -> None:
     c2.button("Använd USD", key=f"{widget_key}_usd", on_click=_use_usd, args=(row, usd, widget_key))
 
 
+def csm_fcf_offer(row: dict, scenario: str) -> Optional[tuple]:
+    """(MUSD, text) för FV-scenariots Forward FCF ur samma korts CSM-scenario (fcf_musd) — märkt som CSM-scenariot, inte
+    som samma tal: CSM räknar på scenariots råvarupris, FV vill ha ett normaliserat pris. Bara när CSM är en
+    producentmatris (en utvecklares matris har inget FCF). None annars. Ren funktion."""
+    if (row or {}).get("csm_kind") not in (None, "", ctl.PRODUCER):
+        return None
+    csm = row.get("csm") if isinstance(row.get("csm"), dict) else {}
+    sc = csm.get(scenario) if isinstance(csm.get(scenario), dict) else {}
+    fcf = fv.num(sc.get("fcf_musd"))
+    if fcf is None:
+        return None
+    price = fv.num(sc.get("price"))
+    at = f" vid råvarupris {_sv_num(price)}" if price is not None else ""
+    return fcf, (f"Härlett: Forward FCF {scenario} = CSM {scenario} på kortet (FCF {_sv_num(fcf)} MUSD{at}) — "
+                 f"CSM-scenariots pris, inte ett normaliserat pris")
+
+
+def _csm_fcf_offer(row: dict, sc: dict, scenario: str, widget_key: str, key: str) -> None:
+    """csm_fcf_offer med Använd (refresh_ui.offer) under FV-scenariots rad. Följer med i 'Använd alla tal'. Att rita
+    skriver ingenting."""
+    hit = csm_fcf_offer(row, scenario)
+    if hit is None:
+        return
+    try:
+        import refresh_ui
+        refresh_ui.offer(sc, "forward_fcf_musd", hit[0], "Forward FCF", key=f"fv_csm_{key}_{scenario}",
+                         widget_key=widget_key, text=hit[1], bulk=refresh_ui.TAL)
+    except Exception:
+        pass
+
+
 def render_fv(row: dict, key: str, prefix: str = "fv", sheet: str = "") -> bool:
     """Lukacs FV-modulen för ett kandidatkort. sheet ("producers", …) gör
     att aktuell kurs kan föreslås ur sifferuppdateringen."""
@@ -386,6 +418,7 @@ def render_fv(row: dict, key: str, prefix: str = "fv", sheet: str = "") -> bool:
                for k, v in vals.items()):
             sc.update(vals)
             changed = True
+        _csm_fcf_offer(row, sc, s, f"{prefix}_{key}_{s}_fcf", f"{prefix}_{key}")   # efter skrivningen: mot rutan nu
 
         one = fv.fair_value_per_share(fcf, ty, shares) if not locked else None
         up = fv.upside_pct(one, price)

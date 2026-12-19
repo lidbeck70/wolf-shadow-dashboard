@@ -58,6 +58,8 @@ _SHEET_PROJECT = (("npv_musd", "NPV efter skatt (MUSD)"), ("capex_musd", "Initia
                   ("first_cashflow_year", "Första kassaflöde (år)"), ("committed_financing_musd", "Åtagen finansiering (MUSD)"),
                   ("quarterly_burn_musd", "Burn per kvartal (MUSD)"), ("net_debt_ebitda", "Nettoskuld/EBITDA"),
                   ("recovery_pct", "Recovery %"), ("grade", "Halt"))
+# Fälten arkets härledda förslag gäller: arkets egna och summan av aktiestrukturen (basic, optioner, warranter står här)
+_SHEET_DERIVED = tuple(k for k, _l in _SHEET_MARKET + _SHEET_OPS + _SHEET_PROJECT) + ("shares_outstanding_m",)
 
 
 def _cui(public: str, private: str):
@@ -282,6 +284,9 @@ def _render_sheet(data: dict, company: CompanyInput, a: DurrettAnalysis) -> None
     note = musd_currency_note(company)
     if note:
         st.caption(note)
+    # Härledda förslag för arkets fält — första kassaflödesår för en producent och fullt utspätt antal aktier ur
+    # aktiestrukturen — med samma rader och Använd som under Mer → Alla fält (en flik i taget: nycklarna krockar inte)
+    cui.render_derived_offers(data, company, _SHEET_DERIVED, cs.STORE)
     with st.form(f"durrett_sheet_{t}"):
         h1, h2, h3, h4 = st.columns([2, 1.2, 1.2, 1])
         source = h1.text_input("Källa för det du fyller i nu", value="Arket (manuell)", key=f"ds_src_{t}",

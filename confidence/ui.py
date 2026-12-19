@@ -13,6 +13,7 @@ mekanik som arken). Inget beräknat lagras — allt räknas om ur inmatningarna.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from typing import Optional
 
@@ -96,6 +97,34 @@ def _fmt_edit(v) -> str:
         return str(v)
     if isinstance(v, float):
         return f"{v:.15g}"
+    return _fmt(v)
+
+
+def _is_year(v, unit) -> bool:
+    """Ett årtal: enhet 'år' och ett heltal 1900–2100 (inte en livslängd på 17 år)."""
+    return (unit == "år" and isinstance(v, (int, float)) and not isinstance(v, bool) and float(v).is_integer()
+            and 1900 <= v <= 2100)
+
+
+def _describe(point, label: str) -> str:
+    """describe() för förslagslistorna — ett årtal skrivs 2027, inte '2,027 år' (describe skriver tal med
+    tusentalskomma, vilket på svenska läses som drygt två år). Andra tal och fält som förut."""
+    if isinstance(point, Datapoint) and _is_year(point.value, point.unit):
+        point = replace(point, value=str(int(point.value)))
+    return describe(point, label)
+
+
+def _offer_num(v, unit: str = "") -> str:
+    """Ett härlett förslags tal i texten: ett årtal som 2027, andra tal som arkens förslag skriver dem (1 250,5 —
+    crosssheet._x, aldrig 1.2e+08), text som den är."""
+    if _is_year(v, unit):
+        return str(int(v))
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        try:
+            from crosssheet import _x
+            return _x(v)
+        except Exception:                               # pragma: no cover
+            pass
     return _fmt(v)
 
 
@@ -325,6 +354,7 @@ def _render_inputs(data: dict, company: CompanyInput, tools: bool = True, store:
         with st.expander("Identitet", expanded=False):
             render_commodity_offer(data, company, store)
             render_stage_offer(data, company, store)
+            render_exchange_offer(data, company, store)
             with st.form(f"conf_ident_{company.ticker}"):
                 ident = _identity_widgets(f"conf_id_{company.ticker}", company)
                 if st.form_submit_button("Uppdatera"):
@@ -495,7 +525,12 @@ def _render_prefill(data: dict, company: CompanyInput, store: str = cs.STORE) ->
         except Exception as exc:                          # pragma: no cover
             st.caption(f"Kunde inte läsa arken: {exc}")
             return
-        props = prefill.proposals(company, producers_data, tiggre_data)
+        try:                                            # Poängmodellen, laddad som dess egen sida laddar den
+            import crosssheet
+            scoring_data = crosssheet.scoring_data()
+        except Exception:                               # pragma: no cover
+            scoring_data = {}
+        props = prefill.proposals(company, producers_data, tiggre_data, scoring_data)
         if not props:
             st.caption("Inget nytt att hämta — ingen rad med samma ticker, eller allt är redan inläst.")
             return
@@ -508,7 +543,7 @@ def _render_prefill(data: dict, company: CompanyInput, store: str = cs.STORE) ->
                            unsafe_allow_html=True)
             else:
                 label = cfg.FIELD_BY_KEY[key].label
-                a.markdown(f"<span style='color:{TEXT};'>{describe(point, label)}</span>"
+                a.markdown(f"<span style='color:{TEXT};'>{_describe(point, label)}</span>"
                            + (f" <span style='color:{AMBER};font-size:0.78rem;'>ersätter {_fmt(company.get(key).value)}</span>"
                               if already else ""), unsafe_allow_html=True)
             b.button("Använd", key=f"cf_pf_{company.ticker}_{key}", on_click=_apply_prefill,
@@ -529,9 +564,9 @@ def _prefill_all(data: dict, company: CompanyInput, props: list, store: str) -> 
                         if key == "maturity" else f"{key} — identitet, välj själv")
         elif already:
             label = cfg.FIELD_BY_KEY[key].label
-            skip.append(f"{describe(point, label)} — ersätter {_fmt(company.get(key).value)}, välj själv")
+            skip.append(f"{_describe(point, label)} — ersätter {_fmt(company.get(key).value)}, välj själv")
         else:
-            take.append((key, point, describe(point, cfg.FIELD_BY_KEY[key].label)))
+            take.append((key, point, _describe(point, cfg.FIELD_BY_KEY[key].label)))
     try:
         import refresh_ui
     except Exception:                                   # pragma: no cover
@@ -556,8 +591,9 @@ def _apply_prefill_all(data: dict, company: CompanyInput, items: tuple, store: s
 def _apply_prefill(data: dict, company: CompanyInput, key: str, point, store: str) -> None:
     """on_click för Använd i förslagen: skriv in förslaget och spara. Formernas rutor (Identitet, Börsdata fyller,
     Ekonomi, Confidence …) ritas om med det nya värdet av sig själva — deras nycklar bär ett avtryck av det sparade
-    (stored_tag / _identity_widgets). Klicket kör om sidan själv. Mognad, råvara och stage är identitet, inte fält."""
-    if key in ("maturity", "commodity", "stage"):
+    (stored_tag / _identity_widgets). Klicket kör om sidan själv. Mognad, råvara, stage och börs är identitet, inte
+    fält."""
+    if key in ("maturity", "commodity", "stage", "exchange"):
         setattr(company, key, point)
     else:
         company.set(key, point)
@@ -623,11 +659,29 @@ def render_stage_offer(data: dict, company: CompanyInput, store: str = cs.STORE)
              args=(data, company, "stage", offer[0], store))
 
 
+def render_exchange_offer(data: dict, company: CompanyInput, store: str = cs.STORE) -> None:
+    """'Förslag: börs TSX (Härlett: tickerns suffix .TO → TSX) · Använd' över Identitet-formen — bara när Börs är tom
+    och land eller region redan ger jurisdiktionspoängen (engines/durrett/refresh.exchange_offer). Inget skrivs förrän
+    du trycker Använd; formen ritas sedan om med det sparade (_identity_widgets)."""
+    try:
+        from engines.durrett import refresh as dr
+        offer = dr.exchange_offer(company)
+    except Exception:                                   # pragma: no cover — förslaget är en hjälp, aldrig ett hinder
+        return
+    if not offer:
+        return
+    a, b = st.columns([3, 1], vertical_alignment="center")
+    a.caption(offer[1].replace("$", "\\$"))
+    b.button("Använd", key=f"cf_exch_{company.ticker}", on_click=_apply_prefill,
+             args=(data, company, "exchange", offer[0], store))
+
+
 def render_derived_offers(data: dict, company: CompanyInput, keys, store: str = cs.STORE) -> None:
     """Förslag som härleds ur arket och råvaruregistret (engines/durrett/refresh.derived_offers) för fälten i keys,
     över formen som håller dem: produktionsenhet ur råvarans prisenhet, högsta resurskategori ur arkets reserver och
-    resurser. Plus varningen när produktionsenheten inte passar prisenheten. Använd skriver fältet (_apply_prefill),
-    att rita skriver inget."""
+    resurser, första kassaflödesår och metallurgisk säkerhet (ett poängförslag) för en producent, fullt utspätt antal
+    aktier ur aktiestrukturen — var och en med formeln och talen. Plus varningen när produktionsenheten inte passar
+    prisenheten. Använd skriver fältet (_apply_prefill), att rita skriver inget."""
     try:
         from engines.durrett import refresh as dr
         offers = dr.derived_offers(company, keys)
@@ -638,7 +692,10 @@ def render_derived_offers(data: dict, company: CompanyInput, keys, store: str = 
         st.caption(f"⚠ {conflict}".replace("$", "\\$"))
     for key, point, cur in offers:
         a, b = st.columns([3, 1], vertical_alignment="center")
-        text = f"Förslag: {cfg.FIELD_BY_KEY[key].label} {point.value} ({point.note})" + (f", ersätter {cur}" if cur else "")
+        pts = " p — poängförslag" if key in dr.SCORE_KEYS else ""
+        unit = cfg.FIELD_BY_KEY[key].unit
+        text = (f"Förslag: {cfg.FIELD_BY_KEY[key].label} {_offer_num(point.value, unit)}{pts} ({point.note})"
+                + (f", ersätter {_offer_num(cur, unit)}" if cur else ""))
         a.caption(text.replace("$", "\\$"))
         b.button("Använd", key=f"cf_dv_{company.ticker}_{key}", on_click=_apply_prefill,
                  args=(data, company, key, point, store))

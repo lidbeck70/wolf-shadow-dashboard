@@ -413,6 +413,17 @@ def catalyst_due(text) -> Optional[date]:
     return _month_end(int(m.group(1)), 12) if m else None
 
 
+# En rapport är ingen milstolpe och inget finansieringsbesked ('Q3-rapport', 'Financial results Q3', 'Bokslut')
+REPORT_WORDS = ("rapport", "report", "result", "bokslut", "statement", "earnings", "finansiell")
+
+
+def is_report(name) -> bool:
+    """Är katalysatorn en rapport (REPORT_WORDS i namnet)? Då föreslås den aldrig som Durretts milstolpe eller som
+    DS-blockets finansieringskatalysator. Ren funktion."""
+    s = str(name or "").casefold()
+    return any(w in s for w in REPORT_WORDS)
+
+
 def catalyst_overdue(cat: dict, today: Optional[date] = None) -> Optional[str]:
     """'ÅÅÅÅ-MM' när katalysatorns datum har passerat och statusen fortfarande är Väntar eller Försenad 1:a ggn —
     då ska du ta ställning: Levererad eller Försenad? None annars, och när datumet inte går att läsa. Statusen
@@ -949,6 +960,52 @@ def _drop_catalyst(cand: dict, cat_id) -> None:
     catalog.prune_sources(cand)
 
 
+def catalyst_offers(cand: dict, found: list, today: Optional[date] = None) -> list:
+    """Durrett-arkets katalysatorer (crosssheet.durrett_catalysts) som kortet inte redan har: samma namn räknas som
+    samma katalysator, och bara de vars datum går att läsa och inte har passerat (catalyst_due). Ren funktion."""
+    have = {str(c.get("name") or "").strip().casefold() for c in cand.get("catalysts") or [] if isinstance(c, dict)}
+    now = today or date.today()
+    out = []
+    for cat in found or []:
+        due = catalyst_due(cat.when)
+        if cat.name.casefold() in have or due is None or due < now:
+            continue
+        out.append(cat)
+    return out
+
+
+def _add_catalyst(data: dict, cand: dict, item: dict, what: str) -> None:
+    """on_apply för en katalysator ur Durrett-arket: källan på kortet (crosssheet.mark_from_durrett — den föreslås då
+    aldrig tillbaka som Durretts milstolpe), sedan sessionen."""
+    try:
+        import crosssheet
+        i = next(n for n, c in enumerate(cand.get("catalysts") or []) if c is item)
+        crosssheet.mark_from_durrett(cand, f"catalysts.{i}.name", item["name"], what)
+        crosssheet.mark_from_durrett(cand, f"catalysts.{i}.date", item["date"], what)
+    except Exception:
+        pass
+    _save(data)
+
+
+def _durrett_catalyst_offers(data: dict, cand: dict) -> None:
+    """Durrett-arkets milstolpe och katalysatorer som nya rader i kalendern, en Använd per katalysator (status Väntar).
+    Katalysatorerna är en köpgrind, så de följer aldrig med i ett samlat klick. Att rita skriver ingenting."""
+    xs, durrett = _durrett(cand)
+    if xs is None or durrett is None:
+        return
+    try:
+        import refresh_ui
+        offers = catalyst_offers(cand, xs.durrett_catalysts(durrett, cand.get("ticker")))
+    except Exception:
+        return
+    cats = cand.get("catalysts") or []
+    for n, cat in enumerate(offers):
+        item = {"id": _uid(), "name": cat.name, "date": cat.when, "status": CAT_WAITING}
+        what = cat.text.split(": ", 1)[-1]
+        refresh_ui.offer(cand, "catalysts", cats + [item], "katalysator", key=f"xs_tg_cat_{cand['id']}_{n}",
+                         on_apply=lambda item=item, what=what: _add_catalyst(data, cand, item, what), text=cat.text)
+
+
 def _catalysts(data: dict, cand: dict) -> None:
     st.markdown(
         f"<div style='height:6px;'></div><b style='color:{TEXT};'>Katalysatorkalender</b> "
@@ -1015,6 +1072,7 @@ def _catalysts(data: dict, cand: dict) -> None:
     if changed:
         _save(data)
 
+    _durrett_catalyst_offers(data, cand)
     a1, a2, a3 = st.columns([2.4, 1.2, 0.5], vertical_alignment="bottom")
     cname = a1.text_input("Ny katalysator", key=f"tg_cat_name_{cand['id']}",
                           placeholder="t.ex. Finansieringsbesked")
