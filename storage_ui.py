@@ -128,7 +128,8 @@ def save_bar(name: str, label: str = "", key: Optional[str] = None) -> bool:
                             f"sparade. Lämna inte fliken förrän det är löst.")
 
         # Bredvid 💾 Spara: alla osparade ARKEN-ark på ett klick. Alltid sekundär — inom sparraden målar skalet
-        # primärknappar bärnsten och snacken scrollar till dem, och det ska fortsatt bara gälla 💾 Spara. Ingen
+        # primärknappar bärnsten och snacken scrollar till dem, och det ska fortsatt bara gälla 💾 Spara (snacken
+        # scrollar hit bara när sidan saknar ett osparat 💾 Spara, ui/shell.SAVE_ALL). Ingen
         # help=: den syns inte på telefonen och omslaget tar knappen ur panelens knappstil — arken står i raden.
         # Returvärdet läses inte: klicket är redan hanterat ovan (en kvarstående knapp efter ett nätfel sparar inte
         # en gång till i samma omritning).
