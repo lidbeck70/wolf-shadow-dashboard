@@ -253,17 +253,10 @@ def _final_label(change, final: str) -> str:
 
 
 def _save_stores(stores: list, k: str) -> None:
-    """on_click: 💾 för arken som fick svar — samma sparning som sparraden på varje arks sida."""
+    """on_click: 💾 för arken som fick svar — samma sparning som sparraden på varje arks sida (storage.save_many)."""
     import storage
-    done, failed = [], []
-    for name in stores:
-        try:
-            if storage.is_dirty(name):
-                storage.save_session(name)
-            done.append(name)
-        except Exception as exc:                        # storage.StorageError och nätfel — visas, sväljs inte
-            failed.append(f"{name}: {exc}")
-    st.session_state[f"rv_imp_saved_{k}"] = (done, failed)
+    done, failed = storage.save_many(stores)            # StorageError och nätfel — visas, sväljs inte
+    st.session_state[f"rv_imp_saved_{k}"] = (done, [f"{name}: {exc}" for name, exc in failed])
 
 
 def _close_receipt(k: str) -> None:
