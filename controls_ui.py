@@ -296,18 +296,117 @@ def _fin_catalyst_offers(row: dict, key: str, prefix: str) -> None:
                                              "fin_catalyst_date": f"{prefix}_{key}_findate"})
 
 
+# ── Kopiera blocket från bolagets kort i ett annat ark (Arken våg 2, PR 9) ────
+# Lagren de platta arken bor i, med den gamla Gist-filen som sidorna själva laddar dem med (som
+# refresh_ui._REACH_STORES; Durrett-lagret behövs inte här). copy_stores läser dem bara ur sessionen.
+COPY_STORES = (("producers", "producers_data.json"), ("scoring", "scoring_data.json"),
+               ("tiggre", "tiggre_data.json"), ("insider", "insider_data.json"))
+# CSM-rutornas nyckelled i render_csm: f"{prefix}_{key}_{scenario}_{led}"
+CSM_BOX = {"price": "price", "fcf_musd": "fcf", "nav_musd": "nav", "financing_need": "need"}
+
+
+def copy_stores() -> dict:
+    """De platta arkens lager, bara de som redan ligger i sessionen (samma objekt som arken ritar och 💾 sparar).
+    Laddas aldrig härifrån: varje lager har en gammal Gist-fil, och en migrerad sådan räknas som osparad — att öppna
+    ett ark fick då ett annat ark att se osparat ut (samma skäl som crosssheet.scoring_data). Ett ark du inte öppnat
+    i sessionen ger alltså ingen kopierad rad ännu. None för ett lager som inte ligger i sessionen. Bara läsning."""
+    out: dict = {}
+    for name, _legacy in COPY_STORES:
+        try:
+            data = st.session_state.get(name)
+        except Exception:
+            data = None
+        out[name] = data if isinstance(data, dict) else None
+    return out
+
+
+NO_SCORE = (None, "–")                                  # en poängruta utan val (_score_row: '–')
+
+
+def _apply_score_copy(row: dict, values: dict, widget_keys: dict) -> None:
+    """on_click för DS/AQS-kopian: varje delfråga in i raden och rullgardinen — bara där den fortfarande är obesvarad,
+    både i raden och i rullgardinens state (ett val du just gjort, 0 också, skrivs aldrig över)."""
+    for field, value in values.items():
+        wk = widget_keys.get(field)
+        if row.get(field) not in (None, "") or (wk and st.session_state.get(wk) not in NO_SCORE):
+            continue
+        row[field] = value
+        if wk:
+            st.session_state[wk] = value
+
+
+def _copy_offer(row: dict, key: str, prefix: str, block: str) -> None:
+    """'Kopiera DS från Rick Rule-kortet (DS 6/10, 2026-11-02): … · Använd' (review.controlcopy.score_copy): bolagets
+    kort i ett annat platt ark har blocket besvarat. Ett Använd för blocket skriver bara delfrågorna som är tomma
+    här, i raden och rullgardinerna (_apply_score_copy) — bara i sessionen, 💾 sparar. Aldrig i 'Använd alla'
+    (refresh_ui._offer_line, ingen registrering i card_scope). Ett val du just gjort i en rullgardin räknas som svar
+    redan här (raden får det först i _score_row längre ner). Att rita skriver ingenting, och raden syns inte när inget
+    skulle skrivas."""
+    try:
+        import refresh_ui
+        from review import controlcopy as cc
+        fields = ctl.DS_FIELDS if block == ctl.SEC_DS else ctl.AQS_FIELDS
+        keys = {f.key: f"{prefix}_{key}_{f.key}" for f in fields}
+        picked = {f for f, wk in keys.items() if st.session_state.get(wk) not in NO_SCORE}
+        hit = cc.score_copy(row, copy_stores(), block, answered=picked)
+        if hit:
+            refresh_ui._offer_line(hit.text, f"cc_{prefix}_{key}", _apply_score_copy,
+                                   (row, dict(hit.values), {k: keys[k] for k in hit.values}))
+    except Exception:                                   # ett förslag får aldrig fälla kortet
+        pass
+
+
+def _apply_csm_copy(row: dict, fills: tuple) -> None:
+    """on_click för CSM-kopian: varje (scenario, fält, tal, rutans nyckel) in i kortets matris och rutan — bara där
+    rutan fortfarande är tom, både i raden och i rutans state (ett tal du just skrivit men inte lämnat skrivs aldrig
+    över). Matrisen läggs i raden först här, och bara när något skrevs."""
+    m = row.get("csm") if isinstance(row.get("csm"), dict) else {}
+    wrote = False
+    for s, field, value, wk in fills:
+        sc = m.get(s) if isinstance(m.get(s), dict) else {}
+        if ctl._num(sc.get(field)) is not None or st.session_state.get(wk) is not None:
+            continue
+        sc[field] = value
+        m[s] = sc
+        st.session_state[wk] = value
+        wrote = True
+    if wrote:
+        row["csm"] = m
+
+
+def _csm_copy_offer(row: dict, key: str, prefix: str, kind: str, is_core: bool) -> None:
+    """'Kopiera CSM från Rick Rule-kortet (producent, 2026-11-02): Bear: pris …, FCF … MUSD · … · Använd'
+    (review.controlcopy.csm_copy): bara samma Typ, bara pris/FCF/NAV/Fin.behov i kortets scenarier och priserna bara
+    med samma råvara — aldrig Kärninnehav, säkrad kassa eller Överlever Bear?. Ett Använd för blocket
+    (_apply_csm_copy), aldrig i 'Använd alla'. Ett tal du just skrivit i en ruta räknas som ifyllt redan här. Att rita
+    skriver ingenting."""
+    try:
+        import refresh_ui
+        from review import controlcopy as cc
+        typed = {(s, f) for s in ctl.scenarios(is_core) for f, box in CSM_BOX.items()   # tal du just skrivit
+                 if st.session_state.get(f"{prefix}_{key}_{s}_{box}") is not None}
+        hit = cc.csm_copy(row, copy_stores(), kind, is_core, answered=typed)
+        if hit:
+            fills = tuple((s, f, float(v), f"{prefix}_{key}_{s}_{CSM_BOX[f]}") for (s, f), v in hit.values.items())
+            refresh_ui._offer_line(hit.text, f"cc_{prefix}_{key}", _apply_csm_copy, (row, fills))
+    except Exception:                                   # ett förslag får aldrig fälla kortet
+        pass
+
+
 def render_ds(row: dict, key: str, runway_years=None,
               prefix: str = "ds", sheet: str = "", runway_note: str = "", runway_needs=()) -> bool:
     """Dilution Score. runway_years ger ett förslag på första fältet (runway_note säger varifrån talet kommer;
     math.inf = ingen förbränning); sheet gör att "Aktier 3 år" och "Historik" kan föreslås ur Börsdatas
     aktiehistorik. Förslagen har Använd och visas bara för en obesvarad delfråga — inget fylls i när sidan ritas.
-    runway_needs = kortets fält runwayen räknades på (kassa, burn) — för 'Använd alla poängförslag'."""
+    runway_needs = kortets fält runwayen räknades på (kassa, burn) — för 'Använd alla poängförslag'. Har bolagets
+    kort i ett annat ark DS besvarat står 'Kopiera DS från …' överst (_copy_offer)."""
     changed = False
     st.markdown(
         f"<b style='color:{TEXT};'>DS — Dilution Score</b> "
         f"<span style='color:{DIM};font-size:0.78rem;'>— riskpoäng 0–"
         f"{ctl.DS_MAX}, <b>lägre är bättre</b>. Hur mycket av uppsidan späds "
         f"bort innan tesen hinner spela ut?</span>", unsafe_allow_html=True)
+    _copy_offer(row, key, prefix, ctl.SEC_DS)
 
     # '(matchat: …)' på aktieförslagen när nattjobbets bolag inte liknar radens namn (runwayen har den i
     # runway_note ur sheet_runway) — som Börsdatas andra förslag på kortet.
@@ -423,7 +522,8 @@ def render_aqs(row: dict, key: str, prefill: Optional[dict] = None,
                prefix: str = "aqs", strategy: str = "", life_years=None) -> bool:
     """Asset Quality Score. prefill = förslag på jurisdiktion/management ur den flik som redan frågat (strategy
     säger vilken, för underlaget i texten), life_years = kortets gruvlivslängd för 'Livslängd / resurs' — visas
-    med Använd, inget fylls i när sektionen ritas."""
+    med Använd, inget fylls i när sektionen ritas. Har bolagets kort i ett annat ark AQS besvarat står 'Kopiera AQS
+    från …' överst (_copy_offer)."""
     changed = False
     st.markdown(
         f"<b style='color:{TEXT};'>AQS — Asset Quality Score</b> "
@@ -431,6 +531,7 @@ def render_aqs(row: dict, key: str, prefill: Optional[dict] = None,
         f"Tillgångens kvalitet, oberoende av vad den kostar.</span>",
         unsafe_allow_html=True)
 
+    _copy_offer(row, key, prefix, ctl.SEC_AQS)
     _aqs_offers(row, key, prefill, prefix, strategy)
     _aqs_life_offer(row, key, prefix, life_years)
 
@@ -556,6 +657,8 @@ def render_csm(row: dict, key: str, kind: str = ctl.PRODUCER,
     if new_kind != cur_kind or is_core != bool(row.get("is_core")):
         row["csm_kind"], row["is_core"] = new_kind, is_core
         changed = True
+    # 'Kopiera CSM från …' när bolagets kort i ett annat ark har samma Typ och tal i matrisen
+    _csm_copy_offer(row, key, prefix, new_kind, is_core)
 
     if sheet == "producers":                            # spot och kortets NAV-pris — bara visning, inga rutor fylls
         ctx = spot_context(lukacs_ui._refresh_row(sheet, key), row)
