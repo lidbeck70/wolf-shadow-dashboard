@@ -704,14 +704,16 @@ def _screen_section(data: dict) -> None:
     existing = {str(c.get("ticker", "")).upper()
                 for c in data.get("candidates", []) + open_positions()}
 
-    def _add(fields: dict) -> None:
+    def _add(fields: dict) -> dict:
         # Inget mcap/nav 0,0 — tomt är tomt (håven skickar med börsvärdet när det finns)
-        data["candidates"].append({
-            "id": _uid(), "added": _today(), "screen": {},
-            "downside": -40.0, "factors": {}, "catalysts": [], **fields})
+        row = {"id": _uid(), "added": _today(), "screen": {},
+               "downside": -40.0, "factors": {}, "catalysts": [], **fields}
+        data["candidates"].append(row)
         _save(data)
+        return row
 
-    screens_ui.render_screen_section("tiggre", existing, _add, key_prefix="tg")
+    # En i taget eller de markerade (då hämtas talen ur Börsdata direkt)
+    screens_ui.render_screen_section("tiggre", existing, _add, key_prefix="tg", sheet="tiggre", data=data)
 
 
 # ── 2+3. Kandidater: grovsållning + Lobo-arket ───────────────────────────────
@@ -734,11 +736,15 @@ def _candidates(data: dict) -> None:
 
     _screen_section(data)
 
+    rc = _rc()
+    if rc:
+        # Före den tidiga returen: '➕ Lägg in <TICKER> här' och '🔄 Hämta nya (N)' (review.card)
+        rc.add_here("tiggre", data, [c.get("ticker") for c in data["candidates"]], lambda: _save(data))
+        rc.fetch_new("tiggre", data["candidates"])
     if not data["candidates"]:
         st.caption("Tom — kör håven i Börsdata och lägg in bolagen du vill grovsålla.")
         return
 
-    rc = _rc()
     foc = rc.focus("tiggre", [c.get("ticker") for c in data["candidates"]]) if rc else None
     for cand in list(data["candidates"]):
         if rc and not rc.same_ticker(cand.get("ticker"), foc):

@@ -111,6 +111,9 @@ CHECKS = (
 # ── Royalty C ────────────────────────────────────────────────────────────────
 DISCOUNT_MAX = 15.0        # högst 15 % över egen botten för köpläge
 ROYALTY_LEVELS = (1, 2, 3)
+# Håvens nivå för ett bolag som läggs in utan formuläret. Ägarens beslut (Arken våg 1, PR 5b): gäller också Thor,
+# "Lägg in markerade" och "➕ Lägg in … här" — kvittot säger det och nivån ändras på kortet. Formuläret har sin egen.
+HAVEN_LEVEL = 2
 
 R_BUY = "KÖPLÄGE"
 R_NEAR = "Nära historisk botten — kolla GEO"
@@ -898,20 +901,32 @@ def _card_scope(key: str):
         return contextlib.nullcontext(types.SimpleNamespace(anchor=lambda: None))
 
 
-def _screen_section(screen_key: str, data: dict, bucket: str, extra) -> None:
-    """Håvens träffar (screens_scan.py) med "lägg in i arket"."""
+def _screen_section(screen_key: str, data: dict, bucket: str, extra, note: str = "") -> None:
+    """Håvens träffar (screens_scan.py) med "lägg in i arket" — en i taget eller de markerade (då hämtas talen ur
+    Börsdata direkt). note = vad Håvens standard sätter (Royalty C: nivå 2)."""
     try:
         import screens_ui
     except Exception:
         return
     existing = {str(r.get("ticker", "")).upper() for r in data.get(bucket, [])}
 
-    def _add(fields: dict) -> None:
-        data[bucket].append({"id": _uid(), "date": _today(), **extra(fields)})
+    def _add(fields: dict) -> dict:
+        row = {"id": _uid(), "date": _today(), **extra(fields)}
+        data[bucket].append(row)
         _save(data)
+        return row
 
     screens_ui.render_screen_section(screen_key, existing, _add,
-                                     key_prefix=f"pr_{bucket}")
+                                     key_prefix=f"pr_{bucket}", sheet=screen_key, data=data, note=note)
+
+
+def _sheet_tools(sheet: str, data: dict, rows: list) -> None:
+    """Före arkets tidiga retur: '➕ Lägg in <TICKER> här' när bolaget i fokus saknas, och '🔄 Hämta nya (N)' för rader
+    utan nattens tal (review.card). Att rita skriver ingenting."""
+    rc = _rc()
+    if rc:
+        rc.add_here(sheet, data, [r.get("ticker") for r in rows], lambda: _save(data))
+        rc.fetch_new(sheet, rows)
 
 
 # ── UI ───────────────────────────────────────────────────────────────────────
@@ -1051,6 +1066,7 @@ def _producers(data: dict) -> None:
 
     # Ingen gissad råvara (förr alltid 'Guld'): tom tills du väljer — kortet föreslår den med Använd.
     _screen_section("rule", data, PRODUCERS, lambda f: {"commodity": "", **f})
+    _sheet_tools("rule", data, data[PRODUCERS])
 
     rows = ranked_producers(data[PRODUCERS])
     if not rows:
@@ -1466,7 +1482,9 @@ def _royalty(data: dict) -> None:
             else:
                 st.warning("Ticker krävs.")
 
-    _screen_section("royalty", data, ROYALTY, lambda f: {"level": 2, **f})
+    _screen_section("royalty", data, ROYALTY, lambda f: {"level": HAVEN_LEVEL, **f},
+                    note=f"Royalty C: nivå {HAVEN_LEVEL} (standard) — ändra på kortet.")
+    _sheet_tools("royalty", data, data[ROYALTY])
 
     rows = ranked_royalty(data[ROYALTY])
     if not rows:

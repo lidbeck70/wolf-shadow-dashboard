@@ -186,16 +186,28 @@ def _screen_section(data: dict) -> None:
     blob = screens_ui.load_screens()
     generated = str((blob or {}).get("generated") or "")[:10]
 
-    def _add(fields: dict) -> None:
-        cs.put(data, _company_from_screen(fields, generated))
+    def _add(fields: dict) -> CompanyInput:
+        company = _company_from_screen(fields, generated)
+        cs.put(data, company)
         _save(data)
+        return company
 
-    screens_ui.render_screen_section(_SCREEN_KEY, existing, _add, key_prefix="durrett")
+    # En i taget eller de markerade (då hämtas talen ur Börsdata direkt) — med Håvens standard, som förut, sagd rakt ut
+    screens_ui.render_screen_section(
+        _SCREEN_KEY, existing, _add, key_prefix="durrett", sheet="confidence", data=data,
+        note="Håvens standard här: producent (screenern kräver omsättning) och guld — silver när namnet säger det. "
+             "Ändra Typ och råvara under 🐺 Wolf Asymmetry → Ark → Identitet och strategi.")
 
 
 # ── raderna ──────────────────────────────────────────────────────────────────
 def _rows(data: dict) -> None:
     companies = cs.companies(data)
+    rc = _rc()
+    if rc:
+        # Före den tidiga returen: '➕ Lägg in <TICKER> här' — Typ väljer du efter trycket (_TYPE_PRESET, ingen
+        # standard) — och '🔄 Hämta nya (N)' (review.card)
+        rc.add_here("durrett10", data, list(companies), lambda: _save(data), presets=_TYPE_PRESET)
+        rc.fetch_new("durrett10", list(companies.values()))
     if not companies:
         st.caption("Inga kandidater ännu. Håven fylls av den schemalagda Durrett-screenern i Börsdata "
                    "(kriterierna står i MER → Regler & Guider → 📚 SNABBREFERENS); ➕ Ny kandidat för manuell inläggning.")
@@ -205,7 +217,6 @@ def _rows(data: dict) -> None:
                 for t, c in companies.items()}
     order = sorted(companies, key=lambda t: (-(analyses[t].quality_score.value
                                               if analyses[t].quality_score.value is not None else -1), t))
-    rc = _rc()
     foc = rc.focus("durrett10", order) if rc else None
     for t in order:
         if rc and not rc.same_ticker(t, foc):

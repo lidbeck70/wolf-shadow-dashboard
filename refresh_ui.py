@@ -24,6 +24,11 @@ knappen säger vilka ark det gällde och vilka som hoppades över.
 
 card_scope: 'Använd alla tal (n)' och 'Använd alla poängförslag (m)' överst på
 kortet — förslagen kortet ritade i körningen, listade med källa före klicket.
+
+fetch_one / fetch_many / fetch_new_button: 'Hämta nu' utan knappen för en rad, och
+'🔄 Hämta nya (N)' per ark — rader som saknar nattens rad hämtas ur Börsdata (högst
+25 per tryck), bara till sessionens överlagring. Samma hämtning är sista steget när
+flera bolag läggs in på ett klick (Håvens 'Lägg in markerade', Thor).
 """
 from __future__ import annotations
 
@@ -791,6 +796,193 @@ def fetch_button(sheet: str, row: dict, key: str, row_id=None, commodity: Option
         text += " " + reach_note(ref)
     if text:
         note.caption(text.replace("$", "\\$"))
+
+
+# ── 'Hämta nya (N)' och samlade tillägg (Arken våg 1, PR 5b) ─────────────────
+# En rad som saknar nattens rad ('<ark>:<id>' finns inte i sheets_refresh.json) — oftast ett bolag du just lagt in —
+# hämtas ur Börsdata på ett tryck: samma hämtning som kortets 'Hämta nu' (fetch_company), men bara Börsdata (Yahoo
+# söker på bara tickern och kan träffa fel bolag), seriellt med st.progress och högst NEW_MAX per tryck. Bara sessionens
+# överlagring skrivs; raden i arket ändras bara med Använd, 💾 sparar. Ingen "gammal rad"-gissning: nattens rader
+# hämtas om tre gånger per vardag ändå.
+NEW_MAX = 25                        # högst så många bolag per tryck (Börsdata: ~4 anrop per bolag, 90 per 10 s)
+NEW_NOTE_KEY = "rf_new_note"        # session: {knappens nyckel: raden om senaste 'Hämta nya'} — visas en gång
+UNKNOWN_KEY = "rf_new_unknown"      # session: {radnyckel: ticker} som Börsdata inte kände — räknas inte igen
+
+
+NO_KEY = "ingen Börsdata-nyckel (BORSDATA_API_KEY) — inget hämtat"
+
+
+class Many(NamedTuple):
+    """Svaret från fetch_many."""
+    fetched: list                # tickrarna som fick tal
+    unknown: list                # tickrarna Börsdata inte kände (Hämta nu på kortet provar Yahoo)
+    error: str = ""              # varför körningen stannade (Börsdata svarade inte, NO_KEY) — tom annars
+    left: int = 0                # rader som väntar till nästa tryck (taket, eller körningen stannade)
+    failed: tuple = ()           # 'TICKER (felet)' för rader där hämtningen kastade — de väntar kvar, resten hämtas
+
+
+def borsdata_key() -> bool:
+    """Finns en Börsdata-nyckel (miljön eller secrets)? Utan nyckel hämtas inget — inget anrop görs."""
+    try:
+        from borsdata_api import _resolve_api_key
+        return bool(_resolve_api_key())
+    except Exception:
+        return False
+
+
+def _plain(sheet: str, row) -> dict:
+    """Raden en hämtning läser. Durrett/Wolf Asymmetry: bolaget (CompanyInput eller dess dict) som raden
+    asymmetry/fetch.fetch_to_session bygger, med tickern som id. Övriga ark: raden som den är."""
+    from review import catalog as cat
+    if sheet in cat.CONFIDENCE_SHEETS:
+        d = row.as_dict() if hasattr(row, "as_dict") else (row if isinstance(row, dict) else {})
+        t = str(d.get("ticker") or d.get("id") or "").strip().upper()
+        return {"id": t, "ticker": t, "ins_id": d.get("ins_id"), "name": str(d.get("name") or ""),
+                "commodity": str(d.get("commodity") or "")}
+    return row if isinstance(row, dict) else {}
+
+
+def fetch_one(sheet: str, row, yahoo: bool = True, api=None) -> Fetched:
+    """'Hämta nu' för en arkrad utan knappen — samma som kortets klick (_company_click): EN hämtning för bolaget
+    (fetch_company) till raden och bolagets rader i de andra arken, raden om vilka ark den nådde och, när inget
+    hittades, varför (under kortets Hämta nu). sheet = katalogens ark ('rule', 'royalty', 'sprott', 'durrett',
+    'tiggre', 'insider', 'confidence'); råvarans terminspris som natten (sheets_refresh.commodity_name). Bara
+    sessionens överlagring — ingenting skrivs i arket."""
+    import sheets_refresh as sr
+    plain = _plain(sheet, row)
+    ref = _ref(sheet, plain)
+    if ref is None:
+        return Fetched(None, "Raden saknar ticker.", {}, [], [])
+    own = ref["key"]
+    f = fetch_company(ref["ticker"], ref["ins_id"], lambda: company_refs(sheet, plain), api=api, yahoo=yahoo,
+                      sheet_map=registry_map)
+    if f.row is None:
+        _set_msg(own, f.why)
+        return f
+    if own_row(f, own, ref["sheet"], sr.commodity_name(ref)) is None:     # bara om radens egen nyckel hoppades över
+        _set_msg(own, ("Talen lades inte på den här raden. " + reach_text(f, own)).strip())
+    set_reach(own, f)
+    return f
+
+
+def new_rows(sheet: str, rows) -> list:
+    """Raderna utan nattens rad: '<ark>:<id>' saknas i load_refresh()['rows'] — och har inte hämtats i sessionen,
+    eller visat sig okända för Börsdata (UNKNOWN_KEY). Utan nattkörning att jämföra med (filen saknas eller gick inte
+    att läsa) är ingen rad "ny" — då vore alla det, och kortens Hämta nu finns kvar. Bara läsning."""
+    night = (load_refresh() or {}).get("rows")
+    if not isinstance(night, dict):
+        return []
+    live, unknown = live_rows(), _session_dict(UNKNOWN_KEY)
+    out = []
+    for r in rows or ():
+        ref = _ref(sheet, _plain(sheet, r))
+        if ref is not None and ref["key"] not in night and ref["key"] not in live and ref["key"] not in unknown:
+            out.append(r)
+    return out
+
+
+def fetch_many(sheet: str, rows, limit: int = NEW_MAX, yahoo: bool = False, api=None,
+               progress: bool = True) -> Many:
+    """Börsdatas tal för raderna, en i taget (fetch_one), högst limit stycken — med st.progress. Bara Börsdata
+    (yahoo=False). Svarar Börsdata inte (kvoten, nätet) stannar körningen: resten väntar. En ticker Börsdata inte
+    känner minns sessionen (UNKNOWN_KEY), så nästa tryck tar nästa rader. Kastar hämtningen för en rad (ett fel i
+    raden, inte Börsdatas svar) står den i failed och väntar kvar; de andra hämtas ändå. Progressraden tas alltid
+    bort. Utan Börsdata-nyckel görs inget anrop (error = NO_KEY). Bara sessionens överlagring skrivs."""
+    todo = list(rows or ())
+    batch, left = todo[:max(0, int(limit))], max(0, len(todo) - max(0, int(limit)))
+    if not batch:
+        return Many([], [], "", left)
+    if api is None:
+        if not borsdata_key():
+            return Many([], [], NO_KEY, len(todo))
+        try:
+            from borsdata_api import BorsdataAPI
+            api = BorsdataAPI()
+        except Exception as exc:
+            return Many([], [], f"Börsdata svarade inte: {bd_error(exc)}", len(todo))
+    bar = None
+    if progress:
+        try:
+            bar = st.progress(0.0, text=f"Hämtar {len(batch)} bolag ur Börsdata …")
+        except Exception:                               # pragma: no cover
+            bar = None
+    fetched, unknown, failed, error = [], [], [], ""
+    unk = dict(_session_dict(UNKNOWN_KEY))
+    try:
+        for i, row in enumerate(batch):
+            t = ""
+            try:
+                plain = _plain(sheet, row)
+                t = str(plain.get("ticker") or "").strip().upper()
+                f = fetch_one(sheet, row, yahoo=yahoo, api=api)
+            except Exception as exc:                    # ett fel på en rad fäller inte resten — raden väntar kvar
+                failed.append(f"{t or '?'} ({bd_error(exc)})")
+                f = None
+            if f is None:
+                pass
+            elif f.row is not None:
+                fetched.append(t)
+            elif f.why.startswith("Börsdata svarade inte"):
+                error, left = f.why, left + len(batch) - i
+                break
+            elif t:
+                unknown.append(t)
+                ref = _ref(sheet, plain)
+                if ref is not None:
+                    unk[ref["key"]] = t
+            if bar is not None:
+                bar.progress((i + 1) / len(batch), text=f"{t} ({i + 1}/{len(batch)})")
+    finally:
+        if unk != _session_dict(UNKNOWN_KEY):
+            st.session_state[UNKNOWN_KEY] = unk
+        if bar is not None:
+            bar.empty()
+    return Many(fetched, unknown, error, left, tuple(failed))
+
+
+def many_text(m: Many) -> str:
+    """Raden efter en samlad hämtning: hur många som fick tal, vilka tickrar Börsdata inte kände, varför den stannade
+    och hur många som väntar. Oescapad text."""
+    parts = []
+    if m.fetched:
+        parts.append(f"🔄 Börsdatas tal hämtade för {len(m.fetched)} bolag — förslag med Använd på korten, inget "
+                     f"sparat.")
+    if m.unknown:
+        parts.append(f"Börsdata känner inte: {', '.join(m.unknown)} (Hämta nu på kortet provar Yahoo).")
+    if m.failed:
+        parts.append(f"Gick inte att hämta: {', '.join(m.failed)} — väntar kvar.")
+    if m.error == NO_KEY:                               # ett nytt tryck hjälper inte — säg det inte
+        parts.append("Inga tal hämtade: ingen Börsdata-nyckel (BORSDATA_API_KEY). Hämta nu på kortet provar Yahoo.")
+        return " ".join(parts)
+    if m.error:
+        parts.append(f"Stannade: {m.error}.")
+    if m.left:
+        parts.append(f"{m.left} väntar — tryck Hämta nya igen (högst {NEW_MAX} per tryck).")
+    return " ".join(parts) or "Inget att hämta."
+
+
+def fetch_new_button(sheet: str, rows, key: str) -> None:
+    """'🔄 Hämta nya (N)' för arket — bara när N > 0, N = raderna utan nattens rad (new_rows). Trycket hämtar högst
+    NEW_MAX ur Börsdata (fetch_many) och visar raden om det efter omkörningen, en gång. Utan Börsdata-nyckel ingen
+    knapp, bara en rad om varför (ett tryck kunde inte hämta något). Att rita hämtar ingenting.
+    key gör knappen unik (rf_new_<key>)."""
+    notes = _session_dict(NEW_NOTE_KEY)
+    if key in notes:
+        st.session_state[NEW_NOTE_KEY] = {k: v for k, v in notes.items() if k != key}
+        st.caption(str(notes[key]).replace("$", "\\$"))
+    todo = new_rows(sheet, rows)
+    if not todo:
+        return
+    if not borsdata_key():                              # knappen kunde inte hämta något — säg varför i stället
+        st.caption(f"{len(todo)} bolag saknar nattens tal. Hämta nya behöver en Börsdata-nyckel "
+                   f"(BORSDATA_API_KEY) — Hämta nu på kortet provar Yahoo.")
+        return
+    if st.button(f"🔄 Hämta nya ({len(todo)})", key=f"rf_new_{key}"):
+        m = fetch_many(sheet, todo)
+        st.session_state[NEW_NOTE_KEY] = {**_session_dict(NEW_NOTE_KEY), key: many_text(m)}
+        st.rerun()
+    st.caption(f"{len(todo)} bolag saknar nattens tal. Hämtas ur Börsdata, högst {NEW_MAX} per tryck — talen blir "
+               f"förslag på korten, inget sparas.")
 
 
 def suggestion(blob: dict, sheet: str, row: dict, source_field: str,

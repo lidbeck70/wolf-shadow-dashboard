@@ -989,12 +989,17 @@ def _new_signal(data: dict) -> None:
 
 def _signals(data: dict) -> None:
     rows = ranked(data.get("signals", []))
+    rc = _rc()
+    if rc:
+        # Före den tidiga returen: '➕ Lägg in <TICKER> här' (skanningens kluster när skanningen har bolaget) och
+        # '🔄 Hämta nya (N)' — kursen ur Börsdata som förslag (review.card)
+        rc.add_here("insider", data, [r["signal"].get("ticker") for r in rows], lambda: _save(data))
+        rc.fetch_new("insider", data.get("signals", []))
     if not rows:
         st.caption("Inga signaler ännu. Insynsflödet ligger i Börsdata → "
                    "Holdings.")
         return
 
-    rc = _rc()
     foc = rc.focus("insider", [r["signal"].get("ticker") for r in rows]) if rc else None
     by_row = clusters_by_row([c for c in _load_auto_scan().get("clusters", []) if isinstance(c, dict)],
                              data.get("signals", []))

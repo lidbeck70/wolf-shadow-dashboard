@@ -459,13 +459,15 @@ def _screen_section(data: dict, key: str) -> None:
         return
     existing = {str(r.get("ticker", "")).upper() for r in data.get(key, [])}
 
-    def _add(fields: dict) -> None:
+    def _add(fields: dict) -> dict:
         # Ingen gissad råvara (förr alltid 'Guld'): tom tills du väljer — kortet föreslår den med Använd.
-        data[key].append({"id": _uid(), "commodity": "",
-                          "date": _today(), "factors": {}, **fields})
+        row = {"id": _uid(), "commodity": "", "date": _today(), "factors": {}, **fields}
+        data[key].append(row)
         _save(data)
+        return row
 
-    screens_ui.render_screen_section(key, existing, _add, key_prefix=f"sc_{key}")
+    # En i taget eller de markerade (då hämtas talen ur Börsdata direkt) — till den valda modellens lista
+    screens_ui.render_screen_section(key, existing, _add, key_prefix=f"sc_{key}", sheet=key, data=data)
 
 
 CSV_COMMON = [("date", "Datum"), ("ticker", "Ticker"), ("name", "Bolag"),
@@ -528,12 +530,16 @@ def _new_row(data: dict, key: str) -> None:
 
 def _rows(data: dict, key: str) -> None:
     rows = ranked(data.get(key, []), key)
+    rc = _rc()
+    if rc:
+        # Före den tidiga returen: '➕ Lägg in <TICKER> här' (den valda modellens lista) och '🔄 Hämta nya (N)'
+        rc.add_here(key, data, [r["row"].get("ticker") for r in rows], lambda: _save(data))
+        rc.fetch_new(key, data.get(key, []))
     if not rows:
         st.caption("Inga kandidater ännu. Screenern körs i Börsdata — filtret "
                    "står i MER → Regler & Guider → 📚 SNABBREFERENS.")
         return
 
-    rc = _rc()
     foc = rc.focus(key, [r["row"].get("ticker") for r in rows]) if rc else None
     for r in rows:
         row, sc, vd, gate_why = r["row"], r["score"], r["verdict"], r["gate"]

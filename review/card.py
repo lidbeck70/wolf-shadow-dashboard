@@ -1,6 +1,7 @@
 """
 review/card.py — kortens stöd i arken: raden först i kortet ('12/34 fält ifyllda' och "Saknas för köpbeslut") och
-fokusväljaren överst (review.focus).
+fokusväljaren överst (review.focus). Före arkets tidiga retur: '➕ Lägg in <TICKER> här' när bolaget i fokus saknas
+(add_here → review.quickadd) och '🔄 Hämta nya (N)' för rader utan nattens tal (fetch_new → refresh_ui).
 
 Kortets rubrik är densamma som förr: en expander som byter etikett får tillbaka sitt läge från koden (stängd
 utanför fokusläget), så en räknare i rubriken fällde ihop kortet vid nästan varje ändring. Räknaren står därför i
@@ -21,7 +22,7 @@ varandra på telefonen och 12 px-golvet.
 from __future__ import annotations
 
 from html import escape
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 import streamlit as st
 
@@ -239,6 +240,29 @@ def focus(sheet: str, tickers: Iterable) -> Optional[str]:
         return fc.render_focus_bar(sheet, list(tickers))
     except Exception:
         return None
+
+
+def add_here(sheet: str, data, tickers: Iterable, save: Callable, presets: Optional[dict] = None) -> None:
+    """'➕ Lägg in <TICKER> här' i en egen rad (review.quickadd, nyckel qf_add_<ark>) när ett bolag står i fokus men
+    saknas i arket — anropas före arkets tidiga retur, så även tomma ark och ark med ett bolag får knappen.
+    Fokusväljaren är som förut. save() = arkets _save (sessionen); presets = 🧭 Durretts Typ. Ett fel ger ingen knapp
+    (st.rerun går igenom — den är ingen Exception)."""
+    try:
+        from review import quickadd as qa
+        qa.render(sheet, data, list(tickers or ()), save, presets=presets)
+    except Exception:
+        pass
+
+
+def fetch_new(sheet: str, rows: Iterable, key: Optional[str] = None) -> None:
+    """'🔄 Hämta nya (N)' för arkets rader utan nattens rad (refresh_ui.fetch_new_button, rf_new_<ark>) — syns bara när
+    N > 0. sheet = fokusväljarens arknamn (som add_here). Ett fel ger ingen knapp."""
+    try:
+        import refresh_ui
+        from review import quickadd as qa
+        refresh_ui.fetch_new_button(qa.CATALOG.get(sheet, sheet), list(rows or ()), key or sheet)
+    except Exception:
+        pass
 
 
 def same_ticker(ticker, focused: Optional[str]) -> bool:
