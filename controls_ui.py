@@ -1,9 +1,9 @@
 """
 controls_ui.py — DS, AQS och CSM som återanvändbara sektioner.
 
-Skrivna en gång och anropade från Poängmodellen, Lobo-arket och Rick Rule,
-så att en ändrad tröskel inte behöver hittas på tre ställen. All logik ligger i
-controls.py; det här är bara ytan.
+Skrivna en gång och anropade från Poängmodellen, Lobo-arket, Rick Rule och
+Royalty C, så att en ändrad tröskel inte behöver hittas på flera ställen. All
+logik ligger i controls.py; det här är bara ytan.
 
 Varje render-funktion muterar raden den får och returnerar True om något
 ändrats, så anropande flik själv avgör när den sparar.
@@ -26,6 +26,27 @@ import lukacs_ui
 def _opt(v) -> Optional[float]:
     """Nummerfältets startvärde: tomt när inget är ifyllt — 0 är ett svar."""
     return ctl._num(v)
+
+
+def _neg(v) -> bool:
+    """Ett sparat negativt tal (från före golvet, eller inklistrat) — en ruta med golvet 0 kan inte visa det."""
+    n = _opt(v)
+    return n is not None and n < 0
+
+
+def _floor0(v) -> Optional[float]:
+    """Startvärdet för en ruta med golvet 0 (min_value=0): ett sparat negativt tal visas tomt — en lucka — i stället
+    för att fälla kortet, som arkens _nonneg. Talet står kvar i raden tills du skriver in ett annat (_neg_note)."""
+    return None if _neg(v) else _opt(v)
+
+
+def _neg_note(pairs) -> None:
+    """En rad om sparade negativa tal som rutorna med golvet 0 inte kan visa — samma text som arkens _neg_note.
+    pairs = (etikett, sparat värde)."""
+    neg = [f"{lbl} " + f"{_opt(v):g}".replace(".", ",") for lbl, v in pairs if _neg(v)]   # decimalkomma i talet
+    if neg:
+        st.caption("Sparat men negativt — visas inte i rutan (golvet 0): " + " · ".join(neg) + ". Skriv in rätt tal.")
+
 
 TEXT, DIM = "#e8e4dc", "#8a8578"
 
@@ -447,11 +468,12 @@ def render_ds(row: dict, key: str, runway_years=None,
     for (ikey, ilabel), col in zip(ctl.DS_INFO_FIELDS, (i1, i2)):
         cur = row.get(ikey)
         v = col.number_input(ilabel, min_value=0.0, step=1.0,
-                             value=_opt(cur),
+                             value=_floor0(cur),
                              key=f"{prefix}_{key}_{ikey}")
-        if storage.differs(v, cur):
+        if storage.differs(v, None if _neg(cur) else cur):     # ett dolt negativt tal skrivs inte över av att titta
             row[ikey] = v
             changed = True
+    _neg_note((lbl, row.get(ikey)) for ikey, lbl in ctl.DS_INFO_FIELDS)
 
     note = ctl.ds_note(row)
     if note:
@@ -675,7 +697,7 @@ def render_csm(row: dict, key: str, kind: str = ctl.PRODUCER,
                          unsafe_allow_html=True)
         price = cols[1].number_input(f"Råvarupris ({s})", min_value=0.0,
                                      step=1.0,
-                                     value=_opt(sc.get("price")),
+                                     value=_floor0(sc.get("price")),
                                      key=f"{prefix}_{key}_{s}_price")
         if new_kind == ctl.PRODUCER:
             fcf = cols[2].number_input(f"FCF MUSD ({s})", step=1.0,
@@ -688,18 +710,24 @@ def render_csm(row: dict, key: str, kind: str = ctl.PRODUCER,
                                        key=f"{prefix}_{key}_{s}_nav")
             need = cols[3].number_input(f"Fin.behov MUSD ({s})",
                                         min_value=0.0, step=1.0,
-                                        value=_opt(sc.get("financing_need")),
+                                        value=_floor0(sc.get("financing_need")),
                                         key=f"{prefix}_{key}_{s}_need")
             vals = {"price": price, "nav_musd": nav, "financing_need": need}
-        if any(storage.differs(v, sc.get(k))
+        # Ett sparat negativt tal i en ruta med golvet 0 visas tomt (_floor0): det jämförs som tomt och skrivs inte
+        # över med tomt när en annan ruta i scenariot ändras — det står kvar tills du skriver in ett annat tal.
+        hidden = {k for k in ("price", "financing_need") if k in vals and _neg(sc.get(k))}
+        if any(storage.differs(v, None if k in hidden else sc.get(k))
                for k, v in vals.items()):
-            sc.update(vals)
+            sc.update({k: v for k, v in vals.items() if not (k in hidden and v is None)})
             matrix[s] = sc
             row["csm"] = matrix
             changed = True
         if s == ctl.BASE and new_kind != ctl.PRODUCER:
             _card_nav_offer(row, matrix, sc, s, key, prefix, sheet)
             _financing_need_offer(row, matrix, sc, s, key, prefix)
+    floor0 = (("price", "Råvarupris"),) + ((("financing_need", "Fin.behov MUSD"),) if new_kind != ctl.PRODUCER else ())
+    _neg_note((f"{lbl} ({s})", (matrix.get(s) if isinstance(matrix.get(s), dict) else {}).get(k))
+              for s in ctl.scenarios(is_core) for k, lbl in floor0)
 
     st.caption("Kolumner: scenario · råvarupris · "
                + ("fritt kassaflöde" if new_kind == ctl.PRODUCER
@@ -798,4 +826,48 @@ def render_all(row: dict, key: str, position_pct=None, strategy: str = "",
     if req == {ctl.SEC_STRATEGY}:
         st.caption("Proportionalitetsregeln: den här strategin behöver ingen "
                    "AQS eller CSM. Kryssa emissionsrisk om DS ska visas.")
+    return changed
+
+
+# ── Ark utan egen positionsstorlek: det Scorecarden kräver (Arken våg 2, PR 10) ──
+def csm_kind_of(row: dict, default: str = ctl.PRODUCER) -> str:
+    """Typen CSM-blocket öppnas med: radens val när den finns, annars default — producent, som Scorecarden läser en
+    rad utan val (scorecard.control_state). Då skriver render_csm aldrig Typ bara för att kortet öppnas."""
+    k = (row or {}).get("csm_kind")
+    return k if k in (ctl.PRODUCER, ctl.DEVELOPER) else default
+
+
+def render_for_scorecard(row: dict, key: str, sections, strategy: str, own: str,
+                         runway_years=None, runway_note: str = "") -> bool:
+    """DS, AQS och CSM på ett kort utan egen positionsstorlek (Royalty C, Poängmodellen). Scorecarden kräver dem efter
+    sin position (ctl.required_sections: DS alltid, AQS och CSM över FULL_WORK_MIN_PCT) och läser dem ur den här raden
+    — samma renderare och expanders som render_all, ihopfällda. sections = blocken som ritas här; own = arkets egen dom,
+    som inte räknar med dem. Inga förslag eller kryss ändras, och att rita skriver ingenting (CSM öppnas med radens
+    egen Typ, csm_kind_of)."""
+    sheet = SHEET_BY_STRATEGY.get(strategy, "")
+    blocks = [s for s in (ctl.SEC_DS, ctl.SEC_AQS, ctl.SEC_CSM) if s in sections]
+    if not blocks:
+        return False
+
+    def _names(xs: list) -> str:
+        return xs[0] if len(xs) == 1 else f"{', '.join(xs[:-1])} och {xs[-1]}"
+
+    rest = [b for b in blocks if b != ctl.SEC_DS]
+    when = (["DS krävs alltid"] if ctl.SEC_DS in blocks else []) + (
+        [f"{_names(rest)} {'när' if ctl.SEC_DS in blocks else 'krävs när'} positionen där är över "
+         f"{ctl.FULL_WORK_MIN_PCT:g} % av totalen"] if rest else [])
+    # Thor och Copiloten läser dem också (review_link.control_findings: DS-låset, AQS i PASS-bandet och CSM:s
+    # Bear-flagga fäller där) — det är bara arkets egen dom som inte räknar med dem.
+    st.caption(f"Scorecarden läser {_names(blocks)} härifrån: {', '.join(when)}. {own} räknar inte med dem, "
+               f"men Thor och Copiloten gör det.")
+    changed = False
+    if ctl.SEC_DS in blocks:
+        with st.expander("🧪 DS — utspädningsrisk", expanded=False):
+            changed |= render_ds(row, key, runway_years, sheet=sheet, runway_note=runway_note)
+    if ctl.SEC_AQS in blocks:
+        with st.expander("⛏ AQS — tillgångskvalitet", expanded=False):
+            changed |= render_aqs(row, key, strategy=strategy)
+    if ctl.SEC_CSM in blocks:
+        with st.expander("📉 CSM — råvarukänslighet", expanded=False):
+            changed |= render_csm(row, key, csm_kind_of(row), sheet=sheet)
     return changed

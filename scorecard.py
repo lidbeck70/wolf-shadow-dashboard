@@ -719,6 +719,8 @@ def _card(data: dict, cards: dict, entry: dict, expanded: bool = False, state: O
                 _screener_hint(data, cards, entry, strategy, v)
             if g.key == "granskning_klar":
                 _review_hint(data, cards, entry, strategy, v)
+            if g.key in GATE_HINT:                      # 'Förslag: kryssa' med körningens trigger/position/säljregel
+                _gate_hint(data, cards, entry, strategy, g.key, v, _shown(card, entry))
             if g.key == "position_saljregel":
                 for gap in state["position_gaps"]:
                     st.markdown(
@@ -1243,6 +1245,59 @@ def _screener_hint(data: dict, cards: dict, entry: dict, strategy: str, checked:
     text = escape(f"🤖 {source}: kvalade inte i senaste körningen ({day})").replace("$", "&#36;")
     st.markdown(f"<div style='color:{DIM};font-size:0.78rem;padding-left:22px;'>{text}</div>",
                 unsafe_allow_html=True)
+
+
+# ── Förslag: kryssa — trigger och position/säljregel (Arken våg 2, PR 10) ────
+def trigger_gate_evidence(card: Optional[dict]) -> Optional[str]:
+    """Underlaget för 'Förslag: kryssa' under 'Trigger definierad …': kortets Trigger / katalysator är ifylld (texten
+    står i rutan ovan och upprepas inte). None annars. Om strategin kräver en trigger avgör du (grindens hjälptext).
+    Ren funktion — kryssar ingenting."""
+    text = str((card or {}).get("trigger") or "").strip()
+    return "Trigger / katalysator ovan är ifylld" if text else None
+
+
+def sell_gate_evidence(entry: Optional[dict], card: Optional[dict]) -> Optional[str]:
+    """Underlaget för 'Förslag: kryssa' under 'Position och säljregel satta': positionen är över 0 % av totalen,
+    Vald säljregel är ifylld (texten står i rutan ovan) och position_gaps är tom (samma kontroll som grinden —
+    skuldregelns halverade tak). En position över strategins tak sägs i underlaget. None annars. Ren funktion —
+    kryssar ingenting."""
+    c = card or {}
+    pos, rule = _num(c.get("position_pct_total")), str(c.get("sell_rule") or "").strip()
+    if pos is None or pos <= 0 or not rule or position_gaps(entry, c):
+        return None
+    cap = deleveraging_cap(entry, c)
+    room = f" (inom skuldregelns halverade tak {_g(cap)} %)" if cap is not None else ""
+    hard = _strategy_cap(c.get("strategy", "")) if cap is None else None
+    if hard is not None and round(pos, 6) > round(hard, 6):
+        # Grinden prövar bara skuldregelns tak (position_gaps) — strategins tak står i 📏-raden under positionen
+        # (position_frame). Sägs här också, så att förslaget inte läses som ett ja till storleken. Grinden är orörd.
+        room = f" (över strategins tak {_g(hard)} % — se 📏-raden ovan)"
+    return f"Position {_g(pos)} % av totalen{room} och Vald säljregel ovan är satta"
+
+
+# Grinden → (underlaget, Använd-knappens nyckelprefix). Aldrig i 'Använd alla förslag' (ALL_HINT_FIELDS).
+GATE_HINT = {"trigger_definierad": (lambda entry, card: trigger_gate_evidence(card), "sc_usegtrig_"),
+             "position_saljregel": (sell_gate_evidence, "sc_usegpos_")}
+
+
+def _gate_hint(data: dict, cards: dict, entry: dict, strategy: str, gate: str, checked: bool, card: dict) -> None:
+    """Under grinden: '🤖 Förslag: kryssa — <underlaget>' med ett Använd (som _review_hint och _screener_hint) — bara
+    när rutan inte är kryssad och underlaget håller i den här körningen (card = kortet som det visas nu). Klicket
+    kryssar rutan via _use_card, bara i sessionen; 💾 sparar. Rutan kryssas aldrig av sig själv."""
+    if checked or gate not in GATE_HINT:
+        return
+    evidence_of, prefix = GATE_HINT[gate]
+    try:
+        evidence = evidence_of(entry, card)
+    except Exception:
+        return
+    if not evidence:
+        return
+    a, b = st.columns([3, 1], vertical_alignment="center")
+    shown = f"🤖 Förslag: kryssa — {evidence}".replace("$", "\\$")
+    a.caption(f"{shown} — inte kryssat.")
+    b.button("Använd", key=f"{prefix}{entry['key']}", on_click=_use_card,
+             args=(data, cards, entry, strategy, gate, True, f"sc_g_{entry['key']}_{gate}"))
 
 
 def position_frame(entry: Optional[dict], strategy: str, peak=None, current=None) -> str:
