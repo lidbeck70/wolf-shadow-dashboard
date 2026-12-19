@@ -677,7 +677,9 @@ def test_durrett_all_fields_show_metallurgy_as_a_score_offer(page):
 
 
 def test_durrett_prefill_lists_the_scoring_production(page):
-    at = _durrett_page(page, _company(resource_unit=_pt("koz")), "Mer", scoring=_scoring())
+    c = _company(resource_unit=_pt("koz"))
+    stores = {"confidence": _store(c), "producers": {"producers": [], "royalty": []}, "tiggre": {"candidates": []}}
+    at = page("Durrett", stores, state={f"durrett_row_sub_{c.ticker}": "Mer", "scoring": _scoring()})  # redan laddad
     assert "cf_pf_EXA.ST_production_current" in _buttons(at)
     assert "production_current" not in _conf_company(at, "EXA.ST")["fields"]
     at.button(key="cf_pf_EXA.ST_production_current").click().run()
@@ -728,3 +730,29 @@ def test_fv_offers_forward_fcf_from_the_cards_csm_and_writes_only_on_use(monkeyp
     assert at.session_state["fv_row"]["fv"]["Base"]["forward_fcf_musd"] == 120.0
     assert at.number_input(key="fv_r1_Base_fcf").value == 120.0
     assert "rf_offer_fv_csm_fv_r1_Base" not in _buttons(at)
+
+
+def test_durrett_prefill_never_loads_the_scoring_store_on_open(page):
+    """Poängmodellen läses bara när den redan ligger i sessionen: att öppna Durrett laddar aldrig dess lager (den
+    gamla Gist-filen räknas som osparad vid migrering). Utan Poängmodellen i sessionen: inget produktionsförslag."""
+    at = _durrett_page(page, _company(resource_unit=_pt("koz")), "Mer", scoring=_scoring())
+    assert "scoring" not in at.session_state
+    assert "cf_pf_EXA.ST_production_current" not in _buttons(at)
+    assert "production_current" not in _conf_company(at, "EXA.ST")["fields"] and not page.saves
+
+
+def test_scoring_data_reads_the_session_only():
+    from streamlit.testing.v1 import AppTest
+
+    def app():
+        import streamlit as st
+
+        import crosssheet
+        st.session_state["before"] = crosssheet.scoring_data()
+        st.session_state["scoring"] = {"sprott": [], "durrett": [{"id": "q1"}]}
+        st.session_state["after"] = crosssheet.scoring_data()
+
+    at = AppTest.from_function(app, default_timeout=60).run()
+    assert not at.exception, at.exception
+    assert at.session_state["before"] == {}
+    assert at.session_state["after"] == {"sprott": [], "durrett": [{"id": "q1"}]}

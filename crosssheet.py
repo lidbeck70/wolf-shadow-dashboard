@@ -116,11 +116,15 @@ def producers_data() -> dict:
 
 
 def scoring_data() -> dict:
-    """Poängmodellens lager ur sessionen, laddat som Poängmodellen själv laddar det (scoring._load, med den gamla
-    Gist-filen). Tomt vid fel."""
+    """Poängmodellens lager, bara när det redan ligger i sessionen (Poängmodellen eller en hämtning har laddat det).
+    Laddas aldrig härifrån: lagret har en gammal Gist-fil, och en migrerad sådan räknas som osparad — att öppna
+    Durrett eller Wolf Asymmetry fick då Poängmodellen att se osparad ut, och en misslyckad läsning spärrade dess
+    sparande. Tomt annars och vid fel."""
     try:
+        import streamlit as st
+
         import scoring
-        d = scoring._load()
+        d = st.session_state.get(scoring.STORE)
         return d if isinstance(d, dict) else {}
     except Exception:
         return {}

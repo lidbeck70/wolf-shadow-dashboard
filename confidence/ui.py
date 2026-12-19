@@ -525,7 +525,7 @@ def _render_prefill(data: dict, company: CompanyInput, store: str = cs.STORE) ->
         except Exception as exc:                          # pragma: no cover
             st.caption(f"Kunde inte läsa arken: {exc}")
             return
-        try:                                            # Poängmodellen, laddad som dess egen sida laddar den
+        try:                                            # Poängmodellen, bara om den redan ligger i sessionen
             import crosssheet
             scoring_data = crosssheet.scoring_data()
         except Exception:                               # pragma: no cover
