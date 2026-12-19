@@ -31,12 +31,14 @@ from confidence.data.provenance import dp
 from engines.durrett import config as dc
 from engines.durrett.engine import analyze, to_engine_result
 from engines.durrett.models import DurrettAnalysis, Score, to_jsonable
+from review.newrow import new_row, registry_identity
 
 TEXT, DIM = "#e8e4dc", "#8a8578"
 GREEN, AMBER, RED, CYAN, GOLD = "#2d8a4e", "#d4943a", "#c44545", "#00E5FF", "#c9a84c"
 _SEV_COLOR = {"CRITICAL": RED, "HIGH": RED, "MEDIUM": AMBER, "LOW": DIM}
 _SCEN_KEY = "durrett_scenario_overrides"
 _SCREEN_KEY = "durrett"                 # screens_scan.py / reference.py
+_ADDED_KEY = "durrett_added_note"       # ny kandidat med registrets identitet: källan visas en gång efter omkörningen
 _SOURCE_TYPES = ("mixed", "primary", "independent", "secondary", "weak", "unsupported")
 _TYPE_PRESET = {"Producent": ("producer", "production"), "Utvecklare": ("developer", "pea"),
                 "Explorer": ("explorer", "exploration"), "Royalty/stream": ("royalty", "production")}
@@ -115,8 +117,26 @@ def render_durrett_page() -> None:
 
 
 # ── ny kandidat ──────────────────────────────────────────────────────────────
+def _added_note(company: CompanyInput, typed_name: str, ident: dict) -> str:
+    """Vad registret fyllde i på en ny kandidat. CompanyInput har ingen plats för Börsdatas namn (bd_name), så källan
+    visas här en gång i stället för på kortet — med varningen när namnet du skrev inte liknar Börsdatas
+    (refresh_ui.identity_note). Tom sträng när raden inte fick något ins_id ur registret: då blir det som förut."""
+    if not company.ins_id:
+        return ""
+    try:
+        import refresh_ui
+        src = refresh_ui.identity_note({"bd_name": (ident or {}).get("bd_name"), "name": str(typed_name or "").strip()})
+    except Exception:
+        src = ""
+    return (f"{company.ticker} ligger i arket (i sessionen — 💾 sparar). Ur registret: Börsdata-id {company.ins_id}"
+            + (f" · {src}" if src else ""))
+
+
 def _new_candidate(data: dict) -> None:
     keys = com.all_keys()
+    added = st.session_state.pop(_ADDED_KEY, None)      # registrets identitet på senaste tillägget, en gång
+    if added:
+        st.success(added)
     with st.expander("➕ Ny kandidat", expanded=not cs.companies(data)):
         c1, c2, c3, c4 = st.columns([1, 2, 1.2, 1.2])
         ticker = c1.text_input("Ticker", key="durrett_new_t")
@@ -131,10 +151,16 @@ def _new_candidate(data: dict) -> None:
             elif cs.get(data, t):
                 st.warning(f"{t} finns redan i arket.")
             else:
-                stage, maturity = _TYPE_PRESET[ctype]
-                cs.put(data, CompanyInput(ticker=t, name=name.strip(), commodity=commodity, stage=stage,
-                                          maturity=maturity))
+                stage, maturity = _TYPE_PRESET[ctype]           # alltid din Typ — aldrig CompanyInputs standard
+                # ins_id (och namnet om du lämnat det tomt) ur registret, så att Hämta nu och natten tar rätt bolag
+                ident = registry_identity(t, name)
+                company = new_row("confidence", t, name, commodity=commodity, stage=stage, maturity=maturity,
+                                  identity=ident)
+                cs.put(data, company)
                 _save(data)
+                note = _added_note(company, name, ident)
+                if note:
+                    st.session_state[_ADDED_KEY] = note         # källan syns efter omkörningen (inget sparas)
                 st.rerun()
 
 

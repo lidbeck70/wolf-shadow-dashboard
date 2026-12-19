@@ -28,6 +28,7 @@ import csv_export
 import storage
 import storage_ui
 from ui.components import confirm_delete, page_header
+from review.newrow import new_row, registry_identity
 
 _CACHE_KEY = "insider_data"
 STORE = "insider"   # data/insider.json
@@ -349,6 +350,17 @@ def _chatgpt(data: dict, sig: dict) -> None:
                              scan=_load_auto_scan())
 
 
+def _identity_note(row: dict) -> None:
+    """'Börsdata: <namn>' på en rad som fått sitt ins_id ur registret (refresh_ui.identity_note)."""
+    try:
+        import refresh_ui
+        note = refresh_ui.identity_note(row)
+    except Exception:
+        note = ""
+    if note:
+        st.caption(note)
+
+
 def _rc():
     """Kortstödet (fokus, x/y ifyllda, saknas-raden) — None om review-paketet inte går att läsa."""
     try:
@@ -475,6 +487,52 @@ def match_signal(cluster: dict, signals: list) -> Optional[dict]:
 def cluster_for(sig: dict, clusters: list, signals: list) -> Optional[dict]:
     """Skanningens kluster för arkets rad — det kluster som match_signal ger just den här raden."""
     return next((c for c in clusters or [] if isinstance(c, dict) and match_signal(c, signals) is sig), None)
+
+
+def cluster_for_new(ticker: str, ins_id, scan: Optional[dict]) -> Optional[dict]:
+    """Skanningens kluster för ett bolag du lägger in för hand (samma matchning som cluster_for: ins_id först, sedan
+    tickern i någon form). None utan skanning eller träff. Ren funktion."""
+    stub = {"ticker": ticker, "ins_id": ins_id}
+    return cluster_for(stub, [c for c in (scan or {}).get("clusters") or [] if isinstance(c, dict)], [stub])
+
+
+def scan_for_new(ticker: str, identity: Optional[dict], scan: Optional[dict]) -> tuple:
+    """(skanningens kluster, identiteten) för ett bolag du lägger in för hand — klustret som cluster_for_new med
+    registrets ins_id. En bar ticker ('EXA') läser registret som USA-bolaget (universe.registry.market_of); har
+    skanningen, Börsdatas nordiska insynsregister, ett bolag under den tickern med ett annat ins_id gäller
+    skanningens bolag: dess ins_id och Börsdatas namn ur klustret (inget id i klustret: ingen identitet), så som
+    natten löser en bar ticker (den nordiska noteringen först, sheets_refresh.resolve). Med börssuffix gäller
+    registret. Ren funktion."""
+    ident = dict(identity or {})
+    t = str(ticker or "").strip().upper()
+    rid = _ins_id(ident.get("ins_id"))
+    cluster = cluster_for_new(t, rid, scan)
+    if "." in t or rid is None or (cluster is not None and _ins_id(cluster.get("ins_id")) == rid):
+        return cluster, ident
+    cluster = cluster or cluster_for_new(t, None, scan)
+    if cluster is None:
+        return None, ident
+    out: dict = {}
+    cid, nm = _ins_id(cluster.get("ins_id")), str(cluster.get("name") or "").strip()
+    if cid is not None and cid > 0:
+        out["ins_id"] = cid
+        if nm:
+            out["bd_name"] = nm
+    return cluster, out
+
+
+def scan_hint(cluster: Optional[dict]) -> str:
+    """Texten under '➕ Ny signal' när skanningen har tickern du skrivit: raden blir skanningens kluster — tal, grind
+    och trigger — och det ska synas före klicket. Tom sträng utan kluster. Escapad för st.caption."""
+    if not cluster:
+        return ""
+    t = str(cluster.get("ticker") or "").strip().upper()
+    nm = str(cluster.get("name") or "").strip()
+    found = str(cluster.get("found") or "").strip()
+    head = f"Skanningen har {t}" + (f" ({nm})" if nm else "")
+    src = "Auto-skanning" + (f" {found}" if found else "")
+    return (f"{head}: Lägg till ger raden skanningens tal, grind och trigger ({src}) — kolla dem på kortet."
+            .replace("$", "\\$"))
 
 
 def clusters_by_row(clusters: list, signals: list) -> dict:
@@ -909,13 +967,20 @@ def _new_signal(data: dict) -> None:
         ticker = c1.text_input("Ticker", key="ins_new_ticker")
         name = c2.text_input("Bolag", key="ins_new_name")
         found = c3.text_input("Upptäckt", value=_today(), key="ins_new_found")
+        typed = ticker.strip().upper()
+        scan = _load_auto_scan() if typed else {}       # bara när du skrivit en ticker; registret läses inte här
+        hint = scan_hint(cluster_for_new(typed, None, scan)) if typed else ""
+        if hint:
+            st.caption(hint)                            # skanningens tal, grind och trigger syns före klicket
         if st.button("Lägg till", key="ins_new_add"):
             if ticker.strip():
-                data["signals"].append({
-                    "id": _uid(), "ticker": ticker.strip().upper(),
-                    "name": name.strip(), "found": found.strip() or _today(),
-                    "role": ROLE_OTHER, "gate": GATE_BLANK, "trigger": "",
-                })
+                t = ticker.strip().upper()
+                # ins_id och Börsdatas namn ur registret, så att nattjobbet tar rätt bolag. Har skanningen bolaget
+                # blir raden dess kluster (auto_to_signal) i stället för en nästan tom rad — en bar ticker som
+                # skanningen har som nordiskt bolag får skanningens ins_id, inte USA-bolagets (scan_for_new)
+                cluster, ident = scan_for_new(t, registry_identity(t, name), scan)
+                data["signals"].append(new_row("insider", t, name, found=found.strip() or _today(), cluster=cluster,
+                                               uid=_uid(), today=_today(), identity=ident))
                 _save(data)
                 st.rerun()
             else:
@@ -949,6 +1014,7 @@ def _signals(data: dict) -> None:
         night = nightly_row(blob, sig) if cl is None else {}
         with st.expander(head, expanded=bool(foc)), _card_scope(f"ins_{sig['id']}") as scope:
             top = rc.slot() if rc else None
+            _identity_note(sig)                         # 'Börsdata: <namn>' när raden fick sitt ins_id ur registret
             scope.anchor()                              # 'Använd alla tal' — ritas sist, här (grind och trigger aldrig)
             _signal_body(data, sig, r, c, n_offers=len(scan_offers(sig, cl)) if cl else 0, night=night,
                          night_asof=night_asof or str(night.get("asof") or ""),

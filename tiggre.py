@@ -36,6 +36,7 @@ import positions
 import storage
 import storage_ui
 from ui.tokens import GOLD as GOLD_H
+from review.newrow import new_row
 import controls as ctl
 import controls_ui
 
@@ -725,12 +726,9 @@ def _candidates(data: dict) -> None:
     if c3.button("Lägg till", key="tg_add_btn"):
         if tkr.strip():
             t = tkr.upper().strip()
-            data["candidates"].append({
-                "id": _uid(), "ticker": t, "name": nm.strip(),
-                "added": _today(), "screen": {},
-                "downside": -40.0, "factors": {}, "catalysts": [],
-                **_registry_identity(t, nm),          # ins_id och Börsdatas namn, så att nattjobbet tar rätt bolag
-            })
+            # ins_id och Börsdatas namn ur registret, så att nattjobbet tar rätt bolag (review.newrow)
+            data["candidates"].append(new_row("tiggre", t, nm, uid=_uid(), today=_today(),
+                                              identity=_registry_identity(t, nm)))
             _save(data)
             st.rerun()
 
