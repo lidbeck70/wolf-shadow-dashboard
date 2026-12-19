@@ -46,6 +46,7 @@ import storage
 import storage_ui
 from ui.components import confirm_delete, head_row, page_header, verdict_strip
 from ui.tokens import GREY, MUTED
+from review.newrow import new_row
 import controls as ctl
 import controls_ui
 
@@ -1039,10 +1040,10 @@ def _producers(data: dict) -> None:
         commodity = c3.selectbox("Råvara", list(COMMODITIES), key="pr_new_c")
         if st.button("Lägg till", key="pr_new_add"):
             if ticker.strip():
-                data[PRODUCERS].append({
-                    "id": _uid(), "ticker": ticker.strip().upper(),
-                    "name": name.strip(), "commodity": commodity,
-                    "date": _today()})
+                t = ticker.strip().upper()
+                # ins_id och Börsdatas namn ur registret, så att nattjobbet tar rätt bolag (review.newrow)
+                data[PRODUCERS].append(new_row("rule", t, name, commodity=commodity, uid=_uid(), today=_today(),
+                                               identity=_registry_identity(t, name)))
                 _save(data)
                 st.rerun()
             else:
@@ -1070,6 +1071,7 @@ def _producers(data: dict) -> None:
                          key=f"pr_card_{row['id']}" + ("_fokus" if foc else "")), \
                 _card_scope(f"pr_{row['id']}") as scope:
             top = rc.slot() if rc else None             # domen, räknaren och "Saknas" — fylls sist i kortet
+            _identity_note(row)                         # 'Börsdata: <namn>' när raden fick sitt ins_id ur registret
             changed = _commodity(row, f"pr_com_{row['id']}", lambda: _save(data))
             _fetch_button(row)
             scope.anchor()                              # 'Använd alla tal / poängförslag' — ritas sist, här
@@ -1456,10 +1458,9 @@ def _royalty(data: dict) -> None:
         if st.button("Lägg till", key="ro_new_add"):
             if ticker.strip():
                 t = ticker.strip().upper()
-                data[ROYALTY].append({
-                    "id": _uid(), "ticker": t,
-                    "name": name.strip(), "level": level, "date": _today(),
-                    **_registry_identity(t, name)})     # ins_id och Börsdatas namn, så att nattjobbet tar rätt bolag
+                # Nivån du valde i formuläret; ins_id och Börsdatas namn, så att nattjobbet tar rätt bolag
+                data[ROYALTY].append(new_row("royalty", t, name, level=level, uid=_uid(), today=_today(),
+                                             identity=_registry_identity(t, name)))
                 _save(data)
                 st.rerun()
             else:

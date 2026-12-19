@@ -31,6 +31,7 @@ import csv_export
 import storage
 import storage_ui
 from ui.components import confirm_delete, page_header
+from review.newrow import new_row, registry_identity
 import controls as ctl
 import controls_ui
 
@@ -418,6 +419,17 @@ def _night_row(row: dict) -> dict:
         return {}
 
 
+def _identity_note(row: dict) -> None:
+    """'Börsdata: <namn>' på en rad som fått sitt ins_id ur registret (refresh_ui.identity_note)."""
+    try:
+        import refresh_ui
+        note = refresh_ui.identity_note(row)
+    except Exception:
+        note = ""
+    if note:
+        st.caption(note)
+
+
 def _rc():
     """Kortstödet (fokus, x/y ifyllda, saknas-raden) — None om review-paketet inte går att läsa."""
     try:
@@ -504,11 +516,10 @@ def _new_row(data: dict, key: str) -> None:
                                  key=f"sc_new_c_{key}")
         if st.button("Lägg till", key=f"sc_new_add_{key}"):
             if ticker.strip():
-                data[key].append({
-                    "id": _uid(), "ticker": ticker.strip().upper(),
-                    "name": name.strip(), "commodity": commodity,
-                    "date": _today(), "factors": {},
-                })
+                t = ticker.strip().upper()
+                # Den valda modellens lista; ins_id och Börsdatas namn ur registret, så att nattjobbet tar rätt bolag
+                data[key].append(new_row(key, t, name, commodity=commodity, uid=_uid(), today=_today(),
+                                         identity=registry_identity(t, name)))
                 _save(data)
                 st.rerun()
             else:
@@ -534,6 +545,7 @@ def _rows(data: dict, key: str) -> None:
                 f"{vd or 'ej poängsatt'}")
         with st.expander(head, expanded=bool(foc)), _card_scope(f"sc_{row['id']}") as scope:
             top = rc.slot() if rc else None
+            _identity_note(row)                         # 'Börsdata: <namn>' när raden fick sitt ins_id ur registret
             if _commodity(row, f"sc_com_{row['id']}", lambda: _save(data)):
                 _save(data)
             _fetch_button(row, key)                     # Hämta nu: Börsdatas tal som förslag, utan att vänta på natten

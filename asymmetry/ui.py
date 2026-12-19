@@ -41,6 +41,7 @@ _REC_COLOR = {"BUY CANDIDATE": GREEN, "WATCH": AMBER, "PASS": DIM, "REJECT": RED
 # Arkets formknappar skriver bara i sessionen — det är 💾 som sparar (förr hette knappen "Spara")
 UPDATE = "Uppdatera arket"
 SAVE_NOTE = "Uppdatera arket skriver i sessionen — spara med 💾."
+_ADDED_KEY = "asym_added_note"          # Snabbkollens tillägg → Ark: texten visas en gång efter omkörningen
 
 
 # ── lagret ───────────────────────────────────────────────────────────────────
@@ -73,6 +74,10 @@ def _apply_goto() -> None:
     if t:
         st.session_state["asym_pick"] = t
         st.session_state["asym_last"] = t
+    # Läget följer med (Snabbkollens '➕ Lägg till i arket' → Ark) — före radion, som redan var ritad vid trycket
+    mode = st.session_state.pop("asym_goto_mode", None)
+    if mode in MODES:
+        st.session_state["asym_mode"] = mode
 
 
 def _pct(v, na: str = "DATA_MISSING") -> str:
@@ -117,9 +122,12 @@ def render_asymmetry_page() -> None:
                 "scenarier. DATA_MISSING är aldrig noll.")
     tickers = list(_companies(data))
     mode = st.radio("", list(MODES), horizontal=True, label_visibility="collapsed", key="asym_mode")
+    added = st.session_state.pop(_ADDED_KEY, None)     # Snabbkollens tillägg: vad som hände, en gång
+    if added:
+        st.success(added)
     if mode == QUICK:
         from asymmetry.quick_ui import render_quick
-        render_quick(add_to_sheet=lambda t, name, **kw: _add_quick(data, t, name, **kw))
+        render_quick(add_to_sheet=lambda t, name, **kw: _add_quick_open(data, t, name, **kw))
         return
     c1, c2 = st.columns([3, 1.5])
     with c1:
@@ -155,6 +163,46 @@ def _add_quick(data: dict, ticker: str, name: str, ins_id=None, commodity: Optio
     if commodity and commodity[0]:
         cui.remember_commodity_hint(t, commodity[0], commodity[1] if len(commodity) > 1 else "")
     _save(data)
+    return True
+
+
+def _borsdata_key() -> bool:
+    """Finns en Börsdata-nyckel (miljön eller secrets, borsdata_api)? Utan nyckel hämtar Snabbkollens tillägg inget."""
+    try:
+        from borsdata_api import _resolve_api_key
+        return bool(_resolve_api_key())
+    except Exception:
+        return False
+
+
+def _add_quick_open(data: dict, ticker: str, name: str, ins_id=None, commodity: Optional[tuple] = None) -> bool:
+    """Snabbkollens '➕ Lägg till i arket': bolaget in i arket (_add_quick, bara i sessionen — 💾 sparar), Börsdatas
+    tal som förslag (fetch_to_session, samma som Hämta nu — bara när en Börsdata-nyckel finns) och Ark öppnat på
+    bolaget vid nästa körning (asym_goto + asym_goto_mode). False utan omkörning när bolaget redan fanns. Råvara och
+    stage skrivs inte: råvaran är ett förslag med Använd under Identitet och strategi."""
+    if not _add_quick(data, ticker, name, ins_id=ins_id, commodity=commodity):
+        return False
+    t = str(ticker or "").strip().upper()
+    note = f"{t} ligger i arket (i sessionen — 💾 sparar). Välj råvara och stage under Identitet och strategi."
+    try:
+        from asymmetry.quick_ui import _commodity_label
+        label = _commodity_label(commodity[0]) if commodity and commodity[0] else ""
+    except Exception:
+        label = ""
+    if label:
+        note += f" Förslag på råvara: {label} (Använd under Identitet)."
+    company = _get(data, t)
+    if company is not None and _borsdata_key():
+        try:
+            with st.spinner(f"Hämtar {t} från Börsdata …"):
+                ok, msg = fetch.fetch_to_session(company)
+        except Exception as exc:                          # hämtningen är en hjälp — tillägget gäller ändå
+            ok, msg = False, f"Hämtningen misslyckades: {exc}"
+        note += f" {msg}" if ok else f" Inga tal hämtade: {msg}"
+    _goto(t)
+    st.session_state["asym_goto_mode"] = "Ark"
+    st.session_state[_ADDED_KEY] = note.replace("$", "\\$")
+    st.rerun()
     return True
 
 
